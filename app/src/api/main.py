@@ -7,6 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from src.api.routers import (
     auth,
+    contas_pagar_programado_detalhe,
     contas_pagas_detalhe,
     crm,
     custos_administrativos,
@@ -48,6 +49,7 @@ app.include_router(kpis.router)
 app.include_router(faturamento_detalhe.router)
 app.include_router(custos_administrativos.router)
 app.include_router(contas_pagas_detalhe.router)
+app.include_router(contas_pagar_programado_detalhe.router)
 app.include_router(wms.router)
 app.include_router(lembretes_visitas.router)
 app.include_router(lembretes_acoes_prospeccao.router)

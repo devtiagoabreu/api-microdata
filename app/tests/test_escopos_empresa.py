@@ -43,6 +43,7 @@ ROTAS = [
     ("/contas-pagas/2026-03-15", {"financeiro": ESCOPO_FINANCEIRO}),
     ("/contas-receber-programado", {"financeiro": ESCOPO_FINANCEIRO}),
     ("/contas-pagar-programado", {"financeiro": ESCOPO_FINANCEIRO}),
+    ("/contas-pagar-programado-detalhe", {"financeiro": ESCOPO_FINANCEIRO}),
     ("/custos-administrativos-anual", {"financeiro": ESCOPO_FINANCEIRO}),
 ("/custos-administrativos-mensal", {"financeiro": ESCOPO_FINANCEIRO}),
     # O dashboard junta os dois grupos, entao exige os dois escopos de uma vez.

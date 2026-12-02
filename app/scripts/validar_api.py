@@ -210,6 +210,38 @@ def validar_programados(cliente: TestClient) -> Relatorio:
                 f"  (contas a pagar: {brutas['linhas']} linhas, "
                 f"{brutas['docs']} documentos distintos)"
             )
+            detalhe = cliente.get("/contas-pagar-programado-detalhe")
+            detalhe.raise_for_status()
+            corpo = detalhe.json()
+            totais = corpo["totais"]
+            rel.conferir(
+                "detalhe.documentos x card.QtdeDoc",
+                totais["documentos"],
+                obtido.json()["QtdeDoc"],
+            )
+            rel.conferir(
+                "detalhe.valor x card.ValorTotal",
+                totais["valor"],
+                obtido.json()["ValorTotal"],
+            )
+            rel.conferir(
+                "detalhe.documentos_mes x card.QtdeDocMes",
+                totais["documentos_mes"],
+                obtido.json()["QtdeDocMes"],
+            )
+            rel.conferir(
+                "detalhe.valor_mes x card.ValorTotalMes",
+                totais["valor_mes"],
+                obtido.json()["ValorTotalMes"],
+            )
+            soma_itens = sum(item["valor_parcela"] for item in corpo["itens"])
+            rel.conferir("detalhe.soma_itens x detalhe.valor", soma_itens, totais["valor"])
+            documentos = {item["documento"] for item in corpo["itens"]}
+            rel.conferir(
+                "detalhe.documentos_distintos x detalhe.documentos",
+                len(documentos),
+                totais["documentos"],
+            )
     return rel
 
 
