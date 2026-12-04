@@ -7,6 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from src.api.routers import (
     auth,
+    clientes,
     contas_pagar_programado_detalhe,
     contas_pagas_detalhe,
     crm,
@@ -18,6 +19,7 @@ from src.api.routers import (
     kpis,
     lembretes_acoes_prospeccao,
     lembretes_visitas,
+    representantes,
     wms,
 )
 from src.config import get_settings
@@ -42,6 +44,7 @@ app.add_middleware(
 
 app.include_router(infra.router)
 app.include_router(auth.router)
+app.include_router(clientes.router)
 app.include_router(estoque.router)
 app.include_router(disponibilidade.router)
 app.include_router(crm.router)
@@ -53,3 +56,4 @@ app.include_router(contas_pagar_programado_detalhe.router)
 app.include_router(wms.router)
 app.include_router(lembretes_visitas.router)
 app.include_router(lembretes_acoes_prospeccao.router)
+app.include_router(representantes.router)
