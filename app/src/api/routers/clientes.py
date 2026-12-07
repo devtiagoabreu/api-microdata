@@ -127,37 +127,21 @@ def listar_clientes(
     try:
         fat_linhas = erp.query(
             """
-            with UltimaNotaPorCliente as (
-                select
-                    p.Cliente,
-                    p.Data_Emissao,
-                    p.Nr_Nota,
-                    p.Empresa,
-                    row_number() over (
-                        partition by p.Cliente
-                        order by p.Data_Emissao desc, p.Nr_Nota desc
-                    ) as rn
-                from dbo.Fat_Pedido p
-                where p.Flag_Emitido = '1'
-                  and p.Ent_Sai = 'S'
-                  and p.Nr_Nota <> ''
-            ),
-            ProdutosUltimaNota as (
-                select
-                    u.Cliente as codigo_cliente,
-                    u.Data_Emissao as data_emissao,
-                    u.Nr_Nota as nr_nota,
-                    u.Empresa as empresa,
-                    i.Cod_Produto as cod_produto,
-                    i.Des_Produto as des_produto,
-                    i.Item as item
-                from UltimaNotaPorCliente u
-                left join dbo.Fat_Itens_Pedido i
-                    on i.Empresa = u.Empresa and i.Nr_Nota = u.Nr_Nota
-                where u.rn = 1
-            )
-            select * from ProdutosUltimaNota
-            order by codigo_cliente, item
+            select top 50000
+                p.Cliente as codigo_cliente,
+                p.Data_Emissao as data_emissao,
+                p.Nr_Nota as nr_nota,
+                p.Empresa as empresa,
+                i.Cod_Produto as cod_produto,
+                i.Des_Produto as des_produto,
+                i.Item as item
+            from dbo.Fat_Pedido p
+            left join dbo.Fat_Itens_Pedido i
+                on i.Empresa = p.Empresa and i.Pedido = p.Pedido
+            where p.Flag_Emitido = '1'
+              and p.Ent_Sai = 'S'
+              and p.Nr_Nota <> ''
+            order by p.Cliente, p.Data_Emissao desc, p.Pedido desc, i.Item
             """,
             (),
         )
