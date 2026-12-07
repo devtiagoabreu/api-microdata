@@ -8,7 +8,7 @@ O retorno ja inclui os campos que o importador generico do dgbcomex usa
 e campos extras para exibicao, incluindo `ultimo_faturamento` e
 `produtos_ultimo_faturamento` (ultima nota faturada do cliente).
 
-Todas as tabelas do ERP estao no schema `dbo` (ver Estudo 27 - Cadastros base detalhado).
+Todas as tabelas do ERP estao no schema `dbo`.
 """
 
 from __future__ import annotations
@@ -88,7 +88,7 @@ def listar_clientes(
 
     where, params = _filtros(busca)
 
-    # --- Query principal: clientes (schema dbo, colunas conforme Estudo 27) ---
+    # --- Query principal: clientes (schema dbo, sem limite quando por_pagina=0) ---
     paginacao_sql = ""
     query_params = list(params)
     if por_pagina > 0:
@@ -121,14 +121,13 @@ def listar_clientes(
     )
 
     # --- Enriquecimento com ultimo faturamento e produtos ---
-    # Busca separada para isolar erro de faturamento sem quebrar a listagem
     fat_por_cliente: dict[str, list[dict[str, Any]]] = {}
     erro_faturamento: str | None = None
 
     try:
         fat_linhas = erp.query(
             """
-            select
+            select top 50000
                 p.Cliente as codigo_cliente,
                 p.Data_Emissao as data_emissao,
                 p.Nr_Nota as nr_nota,
