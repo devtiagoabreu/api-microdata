@@ -93,7 +93,6 @@ def listar_clientes(
     )
     total = int(total_linhas[0]["total"] or 0) if total_linhas else 0
 
-    # Query com ultimo faturamento e produtos da ultima nota por cliente
     paginacao_sql = ""
     query_params = list(params)
     if por_pagina > 0:
@@ -101,37 +100,9 @@ def listar_clientes(
         paginacao_sql = "offset ? rows fetch next ? rows only"
         query_params.extend([offset, por_pagina])
 
+    # Consulta principal: clientes com ultimo faturamento e produtos da ultima nota
     linhas = erp.query(
         f"""
-        with UltimoFatPorCliente as (
-            select
-                p.Cliente as codigo_cliente,
-                convert(char(10), p.Data_Emissao, 120) as ultimo_faturamento,
-                p.Nr_Nota as ultimo_nr_nota,
-                p.Empresa as ultimo_empresa,
-                row_number() over (
-                    partition by p.Cliente
-                    order by convert(char(10), p.Data_Emissao, 120) desc, p.Nr_Nota desc
-                ) as rn
-            from dbo.Fat_Pedido p
-        ),
-        UltimoFat as (
-            select codigo_cliente, ultimo_faturamento, ultimo_nr_nota, ultimo_empresa
-            from UltimoFatPorCliente
-            where rn = 1
-        ),
-        ProdutosPorNota as (
-            select
-                i.Empresa, i.Nr_Nota,
-                stuff((
-                    select ', ' + i2.Cod_Produto + '-' + i2.Des_Produto
-                    from dbo.Fat_Itens_Pedido i2
-                    where i2.Empresa = i.Empresa and i2.Nr_Nota = i.Nr_Nota
-                    for xml path(''), type
-                ).value('.', 'nvarchar(max)'), 1, 2, '') as produtos
-            from dbo.Fat_Itens_Pedido i
-            group by i.Empresa, i.Nr_Nota
-        )
         select
             c.Codigo_Cliente as codigo_cliente,
             c.Razao_Nome_Cliente as razao_social,
@@ -146,13 +117,26 @@ def listar_clientes(
             c.Tipo_Entidade as tipo_entidade,
             c.Inativo as inativo,
             c.Cliente_Bloqueado as bloqueado,
-            uf.ultimo_faturamento,
-            ppn.produtos as produtos_ultimo_faturamento
+            -- Ultimo faturamento por cliente (subquery correlacionada)
+            (
+                select top 1 convert(char(10), p.Data_Emissao, 120)
+                from dbo.Fat_Pedido p
+                where p.Cliente = c.Codigo_Cliente
+                order by p.Data_Emissao desc, p.Nr_Nota desc
+            ) as ultimo_faturamento,
+            -- Produtos da ultima nota (subquery correlacionada)
+            (
+                select top 1 stuff((
+                    select ', ' + i.Cod_Produto + '-' + i.Des_Produto
+                    from dbo.Fat_Itens_Pedido i
+                    where i.Empresa = p2.Empresa and i.Nr_Nota = p2.Nr_Nota
+                    for xml path(''), type
+                ).value('.', 'nvarchar(max)'), 1, 2, '')
+                from dbo.Fat_Pedido p2
+                where p2.Cliente = c.Codigo_Cliente
+                order by p2.Data_Emissao desc, p2.Nr_Nota desc
+            ) as produtos_ultimo_faturamento
         from dbo.Clientes_Principal c
-        left join UltimoFat uf on uf.codigo_cliente = c.Codigo_Cliente
-        left join ProdutosPorNota ppn
-            on ppn.Empresa = uf.ultimo_empresa
-           and ppn.Nr_Nota = uf.ultimo_nr_nota
         where {where}
         order by c.Razao_Nome_Cliente
         {paginacao_sql}
