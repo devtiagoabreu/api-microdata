@@ -79,7 +79,6 @@ def listar_clientes(
 ) -> dict[str, Any]:
     if pagina < 1:
         raise HTTPException(status_code=422, detail="pagina comeca em 1")
-    # por_pagina = 0 significa "sem limite" (traz todos os registros)
     if por_pagina < 0:
         por_pagina = 0
     if por_pagina > 0:
@@ -100,7 +99,8 @@ def listar_clientes(
         paginacao_sql = "offset ? rows fetch next ? rows only"
         query_params.extend([offset, por_pagina])
 
-    # Consulta principal: clientes com ultimo faturamento e produtos da ultima nota
+    # Query com ultimo faturamento e produtos da ultima nota
+    # Usa OUTER APPLY para evitar problemas com CTEs e subqueries correlacionadas
     linhas = erp.query(
         f"""
         select
@@ -117,26 +117,22 @@ def listar_clientes(
             c.Tipo_Entidade as tipo_entidade,
             c.Inativo as inativo,
             c.Cliente_Bloqueado as bloqueado,
-            -- Ultimo faturamento por cliente (subquery correlacionada)
-            (
-                select top 1 convert(char(10), p.Data_Emissao, 120)
-                from dbo.Fat_Pedido p
-                where p.Cliente = c.Codigo_Cliente
-                order by p.Data_Emissao desc, p.Nr_Nota desc
-            ) as ultimo_faturamento,
-            -- Produtos da ultima nota (subquery correlacionada)
-            (
-                select top 1 stuff((
+            uf.ultimo_faturamento,
+            uf.produtos_ultimo_faturamento
+        from dbo.Clientes_Principal c
+        outer apply (
+            select top 1
+                convert(char(10), p.Data_Emissao, 120) as ultimo_faturamento,
+                stuff((
                     select ', ' + i.Cod_Produto + '-' + i.Des_Produto
                     from dbo.Fat_Itens_Pedido i
-                    where i.Empresa = p2.Empresa and i.Nr_Nota = p2.Nr_Nota
+                    where i.Empresa = p.Empresa and i.Nr_Nota = p.Nr_Nota
                     for xml path(''), type
-                ).value('.', 'nvarchar(max)'), 1, 2, '')
-                from dbo.Fat_Pedido p2
-                where p2.Cliente = c.Codigo_Cliente
-                order by p2.Data_Emissao desc, p2.Nr_Nota desc
-            ) as produtos_ultimo_faturamento
-        from dbo.Clientes_Principal c
+                ).value('.', 'nvarchar(max)'), 1, 2, '') as produtos_ultimo_faturamento
+            from dbo.Fat_Pedido p
+            where p.Cliente = c.Codigo_Cliente
+            order by p.Data_Emissao desc, p.Nr_Nota desc
+        ) uf
         where {where}
         order by c.Razao_Nome_Cliente
         {paginacao_sql}
