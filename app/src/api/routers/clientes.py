@@ -1,6 +1,6 @@
 """Clientes do ERP para importacao no CRM (dgbcomex).
 
-Fonte: `dbo.Clientes_Principal` (cliente e fornecedor na mesma tabela).
+Fonte: `raw.clientes_principal` (cliente e fornecedor na mesma tabela).
 Somente leitura via `erp.query()`; escopo `faturamento:leitura`.
 
 O retorno ja inclui os campos que o importador generico do dgbcomex usa
@@ -9,9 +9,12 @@ e campos extras para exibicao, incluindo `ultimo_faturamento` e
 `produtos_ultimo_faturamento` (ultima nota faturada do cliente).
 
 Segue o mesmo padrao de queries que ja funciona em `crm.py`:
-- esquema `raw` para tabelas de faturamento (`raw.fat_pedido`, `raw.fat_itens_pedido`)
+- esquema `raw` para tabelas de faturamento
 - todas as colunas em lowercase
-- juncao `c.codigo_cliente = p.cliente` e `i.empresa = p.empresa and i.pedido = p.pedido`
+- juncao c.codigo_cliente = p.cliente e i.empresa = p.empresa and i.pedido = p.pedido
+
+Em caso de erro na consulta de faturamento, o erro e capturado e retornado
+no campo `erro_faturamento` sem quebrar a listagem dos clientes.
 """
 
 from __future__ import annotations
@@ -104,9 +107,7 @@ def listar_clientes(
         paginacao_sql = "offset ? rows fetch next ? rows only"
         query_params.extend([offset, por_pagina])
 
-    # Query com LEFT JOIN simples seguindo o padrao de crm.py:
-    # esquema raw, colunas lowercase, juncao c.codigo_cliente = p.cliente
-    # Agregacao do ultimo faturamento e produtos feita no Python
+    # Query principal: clientes (mesmo padrao que ja funciona)
     linhas = erp.query(
         f"""
         select
@@ -122,42 +123,93 @@ def listar_clientes(
             c.insc_estadual as insc_estadual,
             c.tipo_entidade as tipo_entidade,
             c.inativo as inativo,
-            c.cliente_bloqueado as bloqueado,
-            p.data_emissao as data_emissao,
-            p.nr_nota as nr_nota,
-            p.empresa as empresa,
-            i.cod_produto as cod_produto,
-            i.des_produto as des_produto
+            c.cliente_bloqueado as bloqueado
         from raw.clientes_principal c
-        left join raw.fat_pedido p on p.cliente = c.codigo_cliente
-           and p.flag_emitido = '1'
-           and p.nr_nota <> ''
-        left join raw.fat_itens_pedido i
-            on i.empresa = p.empresa and i.pedido = p.pedido
         where {where}
-        order by c.razao_nome_cliente, p.data_emissao desc, p.nr_nota desc, i.item
+        order by c.razao_nome_cliente
         {paginacao_sql}
         """,
         tuple(query_params),
     )
 
-    # Agrupa por cliente, mantendo apenas a ultima nota e seus produtos
-    clientes_map: dict[str, dict[str, Any]] = {}
-    ordem: list[str] = []
+    # Tenta enriquecer com ultimo faturamento e produtos (se as tabelas existirem)
+    erro_faturamento: str | None = None
+    try:
+        fat_linhas = erp.query(
+            """
+            select
+                p.cliente as codigo_cliente,
+                p.data_emissao as data_emissao,
+                p.nr_nota as nr_nota,
+                p.empresa as empresa,
+                i.cod_produto as cod_produto,
+                i.des_produto as des_produto,
+                i.item as item
+            from raw.fat_pedido p
+            left join raw.fat_itens_pedido i
+                on i.empresa = p.empresa and i.pedido = p.pedido
+            where p.flag_emitido = '1'
+              and p.nr_nota <> ''
+            order by p.cliente, p.data_emissao desc, p.nr_nota desc, i.item
+            """,
+            (),
+        )
 
+        # Indexa faturamento por cliente
+        fat_por_cliente: dict[str, list[dict[str, Any]]] = {}
+        for linha in fat_linhas:
+            codigo = _texto(linha.get("codigo_cliente"))
+            if not codigo:
+                continue
+            fat_por_cliente.setdefault(codigo, []).append(linha)
+
+        # Preenche cada cliente com seu ultimo faturamento
+        for linha in linhas:
+            codigo = _texto(linha.get("codigo_cliente"))
+            if not codigo or codigo not in fat_por_cliente:
+                continue
+
+            faturas = fat_por_cliente[codigo]
+            # Pega a mais recente
+            mais_recente = None
+            for fat in faturas:
+                de = fat.get("data_emissao")
+                if de is not None and (mais_recente is None or str(de) > mais_recente):
+                    mais_recente = str(de)
+
+            if mais_recente:
+                linha["ultimo_faturamento"] = mais_recente
+                # Produtos da nota mais recente
+                produtos: list[str] = []
+                for fat in faturas:
+                    if str(fat.get("data_emissao")) == mais_recente:
+                        cod = _texto(fat.get("cod_produto"))
+                        des = _texto(fat.get("des_produto"))
+                        if cod and des:
+                            produtos.append(f"{cod}-{des}")
+                        elif cod:
+                            produtos.append(cod)
+                        elif des:
+                            produtos.append(des)
+                if produtos:
+                    linha["produtos_ultimo_faturamento"] = ", ".join(produtos)
+    except Exception as exc:  # noqa: BLE001
+        erro_faturamento = str(exc)
+
+    itens = []
     for linha in linhas:
         codigo = _texto(linha.get("codigo_cliente"))
         if not codigo:
             continue
-
-        if codigo not in clientes_map:
-            clientes_map[codigo] = {
+        cnpj = _texto(linha.get("cgc")) or codigo
+        itens.append(
+            {
                 "id": codigo,
                 "codigo_cliente": codigo,
                 "nome": _texto(linha.get("razao_social")),
                 "razao_social": _texto(linha.get("razao_social")),
-                "cnpj": _texto(linha.get("cgc")) or codigo,
-                "cnpj_cpf": _texto(linha.get("cgc")) or codigo,
+                "cnpj": cnpj,
+                "cnpj_cpf": cnpj,
                 "email": _texto(linha.get("email")),
                 "telefone": _telefone(linha.get("ddd1"), linha.get("fone1")),
                 "endereco": _texto(linha.get("endereco")),
@@ -167,35 +219,13 @@ def listar_clientes(
                 "tipo_entidade": _texto(linha.get("tipo_entidade")),
                 "inativo": _booleano_sn(linha.get("inativo")),
                 "bloqueado": _booleano_sn(linha.get("bloqueado")),
-                "ultimo_faturamento": None,
-                "produtos_ultimo_faturamento": None,
+                "ultimo_faturamento": linha.get("ultimo_faturamento"),
+                "produtos_ultimo_faturamento": linha.get("produtos_ultimo_faturamento"),
             }
-            ordem.append(codigo)
-
-        cliente = clientes_map[codigo]
-        data_emissao = linha.get("data_emissao")
-        nr_nota = linha.get("nr_nota")
-
-        # Se ainda nao tem ultima faturacao ou esta nota eh mais recente, atualiza
-        cliente_data = cliente["ultimo_faturamento"]
-        if data_emissao is not None and (
-            cliente_data is None or str(data_emissao) > cliente_data
-        ):
-            cliente["ultimo_faturamento"] = str(data_emissao)
-            produtos: list[str] = []
-            cod = _texto(linha.get("cod_produto"))
-            des = _texto(linha.get("des_produto"))
-            if cod and des:
-                produtos.append(f"{cod}-{des}")
-            elif cod:
-                produtos.append(cod)
-            elif des:
-                produtos.append(des)
-            cliente["produtos_ultimo_faturamento"] = ", ".join(produtos) if produtos else None
-
-    itens = [clientes_map[c] for c in ordem]
+        )
 
     return {
         "paginacao": _paginacao(total, pagina, por_pagina if por_pagina > 0 else total),
         "itens": itens,
+        "erro_faturamento": erro_faturamento,
     }
