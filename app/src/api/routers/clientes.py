@@ -8,9 +8,10 @@ O retorno ja inclui os campos que o importador generico do dgbcomex usa
 e campos extras para exibicao, incluindo `ultimo_faturamento` e
 `produtos_ultimo_faturamento` (ultima nota faturada do cliente).
 
-Usa esquema `raw` para as tabelas de faturamento (mesmo padrão das queries
-que ja funcionam em `crm.py`). A agregacao do ultimo faturamento e produtos e
-feita no Python a partir de um LEFT JOIN simples.
+Segue o mesmo padrao de queries que ja funciona em `crm.py`:
+- esquema `raw` para tabelas de faturamento (`raw.fat_pedido`, `raw.fat_itens_pedido`)
+- todas as colunas em lowercase
+- juncao `c.codigo_cliente = p.cliente` e `i.empresa = p.empresa and i.pedido = p.pedido`
 """
 
 from __future__ import annotations
@@ -27,7 +28,7 @@ router = APIRouter(tags=["erp"])
 
 _faturamento = Annotated[Usuario | None, Depends(exigir_escopo(ESCOPO_FATURAMENTO))]
 
-TIPO_CLIENTE = "c.Tipo_Entidade in ('C', 'A')"
+TIPO_CLIENTE = "c.tipo_entidade in ('C', 'A')"
 
 
 def _texto(valor: Any) -> str | None:
@@ -67,8 +68,8 @@ def _filtros(busca: str | None) -> tuple[str, list[Any]]:
         termo = busca.strip()
         digitos = "".join(ch for ch in termo if ch.isdigit())
         condicoes.append(
-            "(c.CGC_Cliente like ? or c.Codigo_Cliente like ? "
-            "or c.Razao_Nome_Cliente like ? or c.Cidade_Cliente like ?)"
+            "(c.cgc_cliente like ? or c.codigo_cliente like ? "
+            "or c.razao_nome_cliente like ? or c.cidade_cliente like ?)"
         )
         params.extend([f"%{digitos or termo}%", f"%{digitos or termo}%", f"%{termo}%", f"%{termo}%"])
     return " and ".join(condicoes), params
@@ -91,7 +92,7 @@ def listar_clientes(
     where, params = _filtros(busca)
 
     total_linhas = erp.query(
-        f"select count(*) as total from dbo.Clientes_Principal c where {where}",
+        f"select count(*) as total from raw.clientes_principal c where {where}",
         tuple(params),
     )
     total = int(total_linhas[0]["total"] or 0) if total_linhas else 0
@@ -103,35 +104,38 @@ def listar_clientes(
         paginacao_sql = "offset ? rows fetch next ? rows only"
         query_params.extend([offset, por_pagina])
 
-    # LEFT JOIN simples usando esquema raw (padrao das queries que funcionam em crm.py)
+    # Query com LEFT JOIN simples seguindo o padrao de crm.py:
+    # esquema raw, colunas lowercase, juncao c.codigo_cliente = p.cliente
     # Agregacao do ultimo faturamento e produtos feita no Python
     linhas = erp.query(
         f"""
         select
-            c.Codigo_Cliente as codigo_cliente,
-            c.Razao_Nome_Cliente as razao_social,
-            c.CGC_Cliente as cgc,
-            c.EMail_Cliente as email,
-            c.DDD1_Cliente as ddd1,
-            c.Fone1_Cliente as fone1,
-            c.Endereco_Cliente as endereco,
-            c.Cidade_Cliente as cidade,
-            c.Estado_Cliente as uf,
-            c.Insc_Estadual as insc_estadual,
-            c.Tipo_Entidade as tipo_entidade,
-            c.Inativo as inativo,
-            c.Cliente_Bloqueado as bloqueado,
-            p.Data_Emissao as data_emissao,
-            p.Nr_Nota as nr_nota,
-            p.Empresa as empresa,
+            c.codigo_cliente as codigo_cliente,
+            c.razao_nome_cliente as razao_social,
+            c.cgc_cliente as cgc,
+            c.email_cliente as email,
+            c.ddd1_cliente as ddd1,
+            c.fone1_cliente as fone1,
+            c.endereco_cliente as endereco,
+            c.cidade_cliente as cidade,
+            c.estado_cliente as uf,
+            c.insc_estadual as insc_estadual,
+            c.tipo_entidade as tipo_entidade,
+            c.inativo as inativo,
+            c.cliente_bloqueado as bloqueado,
+            p.data_emissao as data_emissao,
+            p.nr_nota as nr_nota,
+            p.empresa as empresa,
             i.cod_produto as cod_produto,
             i.des_produto as des_produto
-        from dbo.Clientes_Principal c
-        left join raw.fat_pedido p on p.cliente = c.Codigo_Cliente
+        from raw.clientes_principal c
+        left join raw.fat_pedido p on p.cliente = c.codigo_cliente
+           and p.flag_emitido = '1'
+           and p.nr_nota <> ''
         left join raw.fat_itens_pedido i
             on i.empresa = p.empresa and i.pedido = p.pedido
         where {where}
-        order by c.Razao_Nome_Cliente, p.Data_Emissao desc, p.Nr_Nota desc, i.item
+        order by c.razao_nome_cliente, p.data_emissao desc, p.nr_nota desc, i.item
         {paginacao_sql}
         """,
         tuple(query_params),
