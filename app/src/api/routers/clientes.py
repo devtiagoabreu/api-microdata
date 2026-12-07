@@ -132,6 +132,7 @@ def listar_clientes(
                 p.Data_Emissao as data_emissao,
                 p.Nr_Nota as nr_nota,
                 p.Empresa as empresa,
+                p.Vr_Nota as vr_nota,
                 i.Cod_Produto as cod_produto,
                 i.Des_Produto as des_produto,
                 i.Item as item
@@ -141,6 +142,8 @@ def listar_clientes(
             where p.Flag_Emitido = '1'
               and p.Ent_Sai = 'S'
               and p.Nr_Nota <> ''
+              and i.Cod_Produto is not null
+              and i.Cod_Produto <> ''
             order by p.Cliente, p.Data_Emissao desc, p.Pedido desc, i.Item
             """,
             (),
@@ -161,17 +164,30 @@ def listar_clientes(
 
         faturas = fat_por_cliente[codigo]
         mais_recente = None
+        valor_total = None
         for fat in faturas:
             de = fat.get("data_emissao")
             if de is not None and (mais_recente is None or str(de) > mais_recente):
                 mais_recente = str(de)
+                valor_total = fat.get("vr_nota")
 
         if mais_recente:
             linha["ultimo_faturamento"] = mais_recente
+            if valor_total is not None:
+                try:
+                    linha["valor_total_faturamento"] = float(valor_total)
+                except (TypeError, ValueError):
+                    linha["valor_total_faturamento"] = valor_total
             produtos: list[str] = []
+            codigos_vistos: set[str] = set()
             for fat in faturas:
+                if str(fat.get("data_emissao")) != mais_recente:
+                    continue
                 cod = _texto(fat.get("cod_produto"))
                 des = _texto(fat.get("des_produto"))
+                if not cod or cod in codigos_vistos:
+                    continue
+                codigos_vistos.add(cod)
                 if cod and des:
                     produtos.append(f"{cod}-{des}")
                 elif cod:
@@ -206,6 +222,7 @@ def listar_clientes(
                 "bloqueado": _booleano_sn(linha.get("bloqueado")),
                 "ultimo_faturamento": linha.get("ultimo_faturamento"),
                 "produtos_ultimo_faturamento": linha.get("produtos_ultimo_faturamento"),
+                "valor_total_faturamento": linha.get("valor_total_faturamento"),
             }
         )
 
