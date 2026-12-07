@@ -5,7 +5,8 @@ Somente leitura via `erp.query()`; escopo `faturamento:leitura`.
 
 O retorno ja inclui os campos que o importador generico do dgbcomex usa
 (`nome`, `razao_social`, `cnpj`, `email`, `telefone`, `endereco`, `cidade`, `uf`)
-e campos extras para exibicao.
+e campos extras para exibicao, incluindo `ultimo_faturamento` e
+`produtos_ultimo_faturamento` (ultima nota faturada do cliente).
 """
 
 from __future__ import annotations
@@ -73,12 +74,16 @@ def _filtros(busca: str | None) -> tuple[str, list[Any]]:
 def listar_clientes(
     busca: str | None = Query(None, description="Busca por CNPJ, codigo, razao social ou cidade"),
     pagina: int = 1,
-    por_pagina: int = 50,
+    por_pagina: int = 0,
     usuario: _faturamento = None,
 ) -> dict[str, Any]:
     if pagina < 1:
         raise HTTPException(status_code=422, detail="pagina comeca em 1")
-    por_pagina = max(1, min(por_pagina, 2000))
+    # por_pagina = 0 significa "sem limite" (traz todos os registros)
+    if por_pagina < 0:
+        por_pagina = 0
+    if por_pagina > 0:
+        por_pagina = max(1, min(por_pagina, 10000))
 
     where, params = _filtros(busca)
 
@@ -88,9 +93,45 @@ def listar_clientes(
     )
     total = int(total_linhas[0]["total"] or 0) if total_linhas else 0
 
-    offset = (pagina - 1) * por_pagina
+    # Query com ultimo faturamento e produtos da ultima nota por cliente
+    paginacao_sql = ""
+    query_params = list(params)
+    if por_pagina > 0:
+        offset = (pagina - 1) * por_pagina
+        paginacao_sql = "offset ? rows fetch next ? rows only"
+        query_params.extend([offset, por_pagina])
+
     linhas = erp.query(
         f"""
+        with UltimoFatPorCliente as (
+            select
+                p.Cliente as codigo_cliente,
+                convert(char(10), p.Data_Emissao, 120) as ultimo_faturamento,
+                p.Nr_Nota as ultimo_nr_nota,
+                p.Empresa as ultimo_empresa,
+                row_number() over (
+                    partition by p.Cliente
+                    order by convert(char(10), p.Data_Emissao, 120) desc, p.Nr_Nota desc
+                ) as rn
+            from dbo.Fat_Pedido p
+        ),
+        UltimoFat as (
+            select codigo_cliente, ultimo_faturamento, ultimo_nr_nota, ultimo_empresa
+            from UltimoFatPorCliente
+            where rn = 1
+        ),
+        ProdutosPorNota as (
+            select
+                i.Empresa, i.Nr_Nota,
+                stuff((
+                    select ', ' + i2.Cod_Produto + '-' + i2.Des_Produto
+                    from dbo.Fat_Itens_Pedido i2
+                    where i2.Empresa = i.Empresa and i2.Nr_Nota = i.Nr_Nota
+                    for xml path(''), type
+                ).value('.', 'nvarchar(max)'), 1, 2, '') as produtos
+            from dbo.Fat_Itens_Pedido i
+            group by i.Empresa, i.Nr_Nota
+        )
         select
             c.Codigo_Cliente as codigo_cliente,
             c.Razao_Nome_Cliente as razao_social,
@@ -104,13 +145,19 @@ def listar_clientes(
             c.Insc_Estadual as insc_estadual,
             c.Tipo_Entidade as tipo_entidade,
             c.Inativo as inativo,
-            c.Cliente_Bloqueado as bloqueado
+            c.Cliente_Bloqueado as bloqueado,
+            uf.ultimo_faturamento,
+            ppn.produtos as produtos_ultimo_faturamento
         from dbo.Clientes_Principal c
+        left join UltimoFat uf on uf.codigo_cliente = c.Codigo_Cliente
+        left join ProdutosPorNota ppn
+            on ppn.Empresa = uf.ultimo_empresa
+           and ppn.Nr_Nota = uf.ultimo_nr_nota
         where {where}
         order by c.Razao_Nome_Cliente
-        offset {offset} rows fetch next {por_pagina} rows only
+        {paginacao_sql}
         """,
-        tuple(params),
+        tuple(query_params),
     )
 
     itens = []
@@ -135,7 +182,9 @@ def listar_clientes(
                 "tipo_entidade": _texto(linha.get("tipo_entidade")),
                 "inativo": _booleano_sn(linha.get("inativo")),
                 "bloqueado": _booleano_sn(linha.get("bloqueado")),
+                "ultimo_faturamento": _texto(linha.get("ultimo_faturamento")),
+                "produtos_ultimo_faturamento": _texto(linha.get("produtos_ultimo_faturamento")),
             }
         )
 
-    return {"paginacao": _paginacao(total, pagina, por_pagina), "itens": itens}
+    return {"paginacao": _paginacao(total, pagina, por_pagina if por_pagina > 0 else total), "itens": itens}
