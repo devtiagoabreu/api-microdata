@@ -8,9 +8,9 @@ O retorno ja inclui os campos que o importador generico do dgbcomex usa
 e campos extras para exibicao, incluindo `ultimo_faturamento` e
 `produtos_ultimo_faturamento` (ultima nota faturada do cliente).
 
-A agregacao do ultimo faturamento e produtos e feita no Python a partir de um
-LEFT JOIN simples com Fat_Pedido e Fat_Itens_Pedido, evitando sintaxe SQL
-complexa (FOR XML, OUTER APPLY, subqueries correlacionadas).
+Usa esquema `raw` para as tabelas de faturamento (mesmo padrão das queries
+que ja funcionam em `crm.py`). A agregacao do ultimo faturamento e produtos e
+feita no Python a partir de um LEFT JOIN simples.
 """
 
 from __future__ import annotations
@@ -103,8 +103,8 @@ def listar_clientes(
         paginacao_sql = "offset ? rows fetch next ? rows only"
         query_params.extend([offset, por_pagina])
 
-    # LEFT JOIN simples: traz cliente + suas notas + itens das notas.
-    # A agregacao (ultima nota + produtos) e feita no Python abaixo.
+    # LEFT JOIN simples usando esquema raw (padrao das queries que funcionam em crm.py)
+    # Agregacao do ultimo faturamento e produtos feita no Python
     linhas = erp.query(
         f"""
         select
@@ -124,14 +124,14 @@ def listar_clientes(
             p.Data_Emissao as data_emissao,
             p.Nr_Nota as nr_nota,
             p.Empresa as empresa,
-            i.Cod_Produto as cod_produto,
-            i.Des_Produto as des_produto
+            i.cod_produto as cod_produto,
+            i.des_produto as des_produto
         from dbo.Clientes_Principal c
-        left join dbo.Fat_Pedido p on p.Cliente = c.Codigo_Cliente
-        left join dbo.Fat_Itens_Pedido i
-            on i.Empresa = p.Empresa and i.Pedido = p.Pedido
+        left join raw.fat_pedido p on p.cliente = c.Codigo_Cliente
+        left join raw.fat_itens_pedido i
+            on i.empresa = p.empresa and i.pedido = p.pedido
         where {where}
-        order by c.Razao_Nome_Cliente, p.Data_Emissao desc, p.Nr_Nota desc, i.Item
+        order by c.Razao_Nome_Cliente, p.Data_Emissao desc, p.Nr_Nota desc, i.item
         {paginacao_sql}
         """,
         tuple(query_params),
