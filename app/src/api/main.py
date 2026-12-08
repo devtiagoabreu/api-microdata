@@ -19,6 +19,7 @@ from src.api.routers import (
     kpis,
     lembretes_acoes_prospeccao,
     lembretes_visitas,
+    pedidos_romaneio,
     representantes,
     wms,
 )
@@ -48,6 +49,7 @@ app.include_router(clientes.router)
 app.include_router(estoque.router)
 app.include_router(disponibilidade.router)
 app.include_router(crm.router)
+app.include_router(pedidos_romaneio.router)
 app.include_router(kpis.router)
 app.include_router(faturamento_detalhe.router)
 app.include_router(custos_administrativos.router)
