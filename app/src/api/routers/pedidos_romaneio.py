@@ -186,3 +186,79 @@ def pedidos_romaneio_sem_faturamento(
             "mes_referencia": primeiro.isoformat(),
         },
     }
+
+
+# Detalhe paginado dos pedidos romeados não faturados (para a tela de detalhe do card).
+SQL_PEDIDOS_DETALHE = """
+select
+    p.Empresa as empresa,
+    p.Pedido as pedido,
+    p.Cliente as cliente,
+    p.Romaneio as romaneio,
+    p.Vr_Nota as valor_nota,
+    coalesce(m.metros, 0) as metros,
+    coalesce(m.qtde_rolos, 0) as qtde_rolos
+from dbo.Fat_Pedido p
+left join (
+    select i.Empresa as empresa, i.Pedido as pedido,
+           sum(coalesce(i.Metros, 0)) as metros,
+           count(distinct i.Item) as qtde_rolos
+    from dbo.Fat_Itens_Pedido i
+    group by i.Empresa, i.Pedido
+) m on m.empresa = p.Empresa and m.pedido = p.Pedido
+where p.Romaneio is not null
+  and ltrim(rtrim(p.Romaneio)) <> ''
+  and (p.Nr_Nota is null or ltrim(rtrim(p.Nr_Nota)) = '')
+order by p.Pedido
+offset ? rows fetch next ? rows only
+"""
+
+
+SQL_PEDIDOS_DETALHE_TOTAL = """
+select count(*) as total
+from dbo.Fat_Pedido p
+where p.Romaneio is not null
+  and ltrim(rtrim(p.Romaneio)) <> ''
+  and (p.Nr_Nota is null or ltrim(rtrim(p.Nr_Nota)) = '')
+"""
+
+
+@router.get("/crm/pedidos-romaneio-sem-faturamento/detalhe")
+def pedidos_romaneio_sem_faturamento_detalhe(
+    pagina: int = Query(1, ge=1, description="Página (começa em 1)"),
+    por_pagina: int = Query(50, ge=1, le=500, description="Itens por página"),
+    usuario: _faturamento = None,
+) -> dict[str, Any]:
+    """Lista paginada dos pedidos separados (romaneados) que ainda não foram faturados.
+
+    Cada item traz empresa, pedido, cliente, romaneio, valor, metragem e qtde de rolos.
+    """
+    total_rows = erp.query(SQL_PEDIDOS_DETALHE_TOTAL)
+    total = int(_numero(total_rows[0].get("total")) or 0) if total_rows else 0
+
+    offset = (pagina - 1) * por_pagina
+    linhas = erp.query(SQL_PEDIDOS_DETALHE, (offset, por_pagina))
+
+    itens = []
+    for linha in linhas:
+        itens.append({
+            "empresa": _texto(linha.get("empresa")),
+            "pedido": _texto(linha.get("pedido")),
+            "cliente": _texto(linha.get("cliente")),
+            "romaneio": _texto(linha.get("romaneio")),
+            "valor_nota": round(_numero(linha.get("valor_nota")) or 0.0, 2),
+            "metros": round(_numero(linha.get("metros")) or 0.0, 2),
+            "qtde_rolos": int(_numero(linha.get("qtde_rolos")) or 0),
+        })
+
+    total_paginas = (total + por_pagina - 1) // por_pagina if por_pagina else 0
+
+    return {
+        "paginacao": {
+            "total": total,
+            "pagina": pagina,
+            "por_pagina": por_pagina,
+            "total_paginas": total_paginas,
+        },
+        "itens": itens,
+    }

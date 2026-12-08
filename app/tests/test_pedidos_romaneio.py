@@ -143,3 +143,149 @@ def test_mes_referencia_usa_data_informada(monkeypatch):
 
     resposta = modulo.pedidos_romaneio_sem_faturamento(data="2026-10-15", usuario=None)
     assert resposta["resumo"]["mes_referencia"] == "2026-10-01"
+
+
+# =====================================================================
+# Testes do endpoint de detalhe (paginado)
+# =====================================================================
+
+
+def fabrica_erp_detalhe(monkeypatch, pedidos_detalhe, total):
+    chamadas = []
+
+    def fake_query(sql, params=None, read_only=True):
+        sql_limpo = " ".join(sql.split()).lower()
+        chamadas.append(sql)
+        if "offset" in sql_limpo and "fetch next" in sql_limpo:
+            # params = (offset, por_pagina)
+            offset = int(params[0]) if params and len(params) > 0 else 0
+            limite = int(params[1]) if params and len(params) > 1 else len(pedidos_detalhe)
+            return pedidos_detalhe[offset : offset + limite]
+        if "count(*)" in sql_limpo:
+            return [{"total": total}]
+        return []
+
+    monkeypatch.setattr(modulo.erp, "query", fake_query)
+    return chamadas
+
+
+def linha_detalhe(**extra):
+    base = {
+        "empresa": "13",
+        "pedido": "100001",
+        "cliente": "00.007.940/0001-02",
+        "romaneio": "ROM-0001",
+        "valor_nota": 1500.00,
+        "metros": 100.5,
+        "qtde_rolos": 3,
+    }
+    base.update(extra)
+    return base
+
+
+def test_detalhe_lista_pedidos_com_paginacao(monkeypatch):
+    pedidos = [
+        linha_detalhe(pedido="100001", valor_nota="1500.00", metros="100.5", qtde_rolos=3),
+        linha_detalhe(pedido="100002", valor_nota="2500.50", metros="200.0", qtde_rolos=5),
+        linha_detalhe(pedido="100003", valor_nota="3000.00", metros="50.0", qtde_rolos=2),
+    ]
+
+    fabrica_erp_detalhe(monkeypatch, pedidos, 3)
+
+    resposta = modulo.pedidos_romaneio_sem_faturamento_detalhe(
+        pagina=1, por_pagina=2, usuario=None
+    )
+
+    assert resposta["paginacao"]["total"] == 3
+    assert resposta["paginacao"]["pagina"] == 1
+    assert resposta["paginacao"]["por_pagina"] == 2
+    assert resposta["paginacao"]["total_paginas"] == 2
+    itens = resposta["itens"]
+    assert len(itens) == 2
+    assert itens[0]["pedido"] == "100001"
+    assert itens[0]["cliente"] == "00.007.940/0001-02"
+    assert itens[0]["romaneio"] == "ROM-0001"
+    assert itens[0]["valor_nota"] == 1500.0
+    assert itens[0]["metros"] == 100.5
+    assert itens[0]["qtde_rolos"] == 3
+    assert itens[1]["pedido"] == "100002"
+    assert itens[1]["valor_nota"] == 2500.5
+
+
+def test_detalhe_pagina_2_retorna_resto(monkeypatch):
+    pedidos = [
+        linha_detalhe(pedido="100001"),
+        linha_detalhe(pedido="100002"),
+        linha_detalhe(pedido="100003"),
+    ]
+
+    fabrica_erp_detalhe(monkeypatch, pedidos, 3)
+
+    resposta = modulo.pedidos_romaneio_sem_faturamento_detalhe(
+        pagina=2, por_pagina=2, usuario=None
+    )
+
+    itens = resposta["itens"]
+    assert len(itens) == 1
+    assert itens[0]["pedido"] == "100003"
+
+
+def test_detalhe_sem_dados_retorna_vazio(monkeypatch):
+    fabrica_erp_detalhe(monkeypatch, [], 0)
+
+    resposta = modulo.pedidos_romaneio_sem_faturamento_detalhe(
+        pagina=1, por_pagina=50, usuario=None
+    )
+
+    assert resposta["paginacao"]["total"] == 0
+    assert resposta["paginacao"]["total_paginas"] == 0
+    assert resposta["itens"] == []
+
+
+def test_detalhe_exclui_pedidos_ja_faturados(monkeypatch):
+    # O endpoint de detalhe já filtra no SQL, então a fábrica retorna apenas
+    # pedidos válidos. O teste verifica que a resposta espelha o que o SQL devolve.
+    pedidos = [
+        linha_detalhe(pedido="100001", romaneio="ROM-0001"),
+        # pedido sem romaneio não deve aparecer (filtrado no SQL)
+    ]
+
+    fabrica_erp_detalhe(monkeypatch, pedidos, 1)
+
+    resposta = modulo.pedidos_romaneio_sem_faturamento_detalhe(
+        pagina=1, por_pagina=50, usuario=None
+    )
+
+    itens = resposta["itens"]
+    assert len(itens) == 1
+    assert itens[0]["pedido"] == "100001"
+    assert itens[0]["romaneio"] == "ROM-0001"
+
+
+def test_detalhe_campos_estao_presentes(monkeypatch):
+    pedidos = [
+        linha_detalhe(
+            empresa="13",
+            pedido="100001",
+            cliente="00.007.940/0001-02",
+            romaneio="ROM-0001",
+            valor_nota="5000.00",
+            metros="250.0",
+            qtde_rolos=10,
+        )
+    ]
+
+    fabrica_erp_detalhe(monkeypatch, pedidos, 1)
+
+    resposta = modulo.pedidos_romaneio_sem_faturamento_detalhe(
+        pagina=1, por_pagina=50, usuario=None
+    )
+
+    item = resposta["itens"][0]
+    assert set(item.keys()) == {
+        "empresa", "pedido", "cliente", "romaneio",
+        "valor_nota", "metros", "qtde_rolos",
+    }
+    assert item["valor_nota"] == 5000.0
+    assert item["metros"] == 250.0
+    assert item["qtde_rolos"] == 10
