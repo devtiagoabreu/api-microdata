@@ -19,6 +19,7 @@ ERP DBMicrodata_DGB ──ETL──▶ Postgres local (raw/core/marts/etl) ─�
 | Entender a arquitetura | [Arquitetura alvo](docs/arquitetura/43-arquitetura-alvo-api.md) |
 | Ver o plano e o que falta | [Plano de implementação](docs/arquitetura/45-plano-de-implementacao.md) |
 | Operar de verdade (agendamento, backup, incidente) | [Runbook](docs/arquitetura/46-runbook-operacao-e-cutover.md) |
+| Clientes + último faturamento (importação no CRM) | [Clientes e faturamento](docs/crm-clientes-importacao.md) |
 
 ## Rodando
 
