@@ -82,7 +82,7 @@ def test_pedidos_romaneados_nao_faturados_entram_na_lista(monkeypatch):
     assert resumo["metragem_total"] == 300.5
     assert resumo["qtde_pedidos"] == 2
     assert resumo["qtde_rolos_romaneados"] == 8
-    assert resumo["percentual_faturamento_atual"] == pytest.approx(20.0)  # 4000.50 / 20000 * 100
+    assert resumo["percentual_faturamento_atual"] == pytest.approx(0.20)  # 4000.50 / 20000
     assert resumo["mes_referencia"] == primeiro.isoformat()
 
 

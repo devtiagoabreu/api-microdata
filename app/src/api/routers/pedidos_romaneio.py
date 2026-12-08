@@ -169,7 +169,9 @@ def pedidos_romaneio_sem_faturamento(
             metragem_total += met["metros"]
             qtde_rolos += met["qtde_rolos"]
 
-    percentual = (valor_total / faturamento_mes * 100) if faturamento_mes else 0.0
+    # Percentual como fração (0.029): o formatarKpi do frontend (formato "pct")
+    # multiplica por 100 para exibição, resultando em 2,90%.
+    percentual = (valor_total / faturamento_mes) if faturamento_mes else 0.0
 
     return {
         "paginacao": {"total": qtde_pedidos, "pagina": 1, "por_pagina": qtde_pedidos or 1, "total_paginas": 1},
