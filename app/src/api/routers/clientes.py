@@ -4,8 +4,10 @@ Fonte: `dbo.Clientes_Principal` (cliente e fornecedor na mesma tabela).
 Somente leitura via `erp.query()`; escopo `faturamento:leitura`.
 
 O retorno ja inclui os campos que o importador generico do dgbcomex usa
-(`nome`, `razao_social`, `cnpj`, `email`, `telefone`, `endereco`, `cidade`, `uf`)
-e campos extras para exibicao:
+(`nome`, `razao_social`, `cnpj`, `email`, `telefone`, `endereco`, `cidade`,
+`uf`, `celular`, `contato`, `segmento`, `bairro`, `cep`, `numero`,
+`complemento`, `inscricao_estadual`, `inscricao_municipal`, `site`) e campos
+extras para exibicao:
 
 - `ultimo_faturamento`: data de emissao da ULTIMA nota de saida emitida;
 - `valor_total_faturamento`: `Fat_Pedido.Vr_Nota` dessa nota;
@@ -52,7 +54,19 @@ select
     c.Endereco_Cliente as endereco,
     c.Cidade_Cliente as cidade,
     c.Estado_Cliente as uf,
-    c.Insc_Estadual as insc_estadual,
+    c.Bairro_Cliente as bairro,
+    c.Cep_Cliente as cep,
+    c.Numero_Cliente as numero,
+    c.Complemento_Cliente as complemento,
+    c.DDD2_Cliente as ddd2,
+    c.Fone2_Cliente as fone2,
+    c.whatsapp as whatsapp,
+    c.Contato1_Cliente as contato,
+    c.Ramo_Cliente as ramo,
+    c.Email_Fatura as email_fatura,
+    coalesce(nullif(ltrim(rtrim(c.Insc_Estadual)), ''), c.RG_ou_Inscricao_Cliente) as insc_estadual,
+    c.Inscricao_Municipal as inscricao_municipal,
+    c.Site_Internet_Cliente as site,
     c.Tipo_Entidade as tipo_entidade,
     c.Inativo as inativo,
     c.Cliente_Bloqueado as bloqueado,
@@ -97,7 +111,20 @@ group by
     c.Endereco_Cliente,
     c.Cidade_Cliente,
     c.Estado_Cliente,
+    c.Bairro_Cliente,
+    c.Cep_Cliente,
+    c.Numero_Cliente,
+    c.Complemento_Cliente,
+    c.DDD2_Cliente,
+    c.Fone2_Cliente,
+    c.whatsapp,
+    c.Contato1_Cliente,
+    c.Ramo_Cliente,
+    c.Email_Fatura,
     c.Insc_Estadual,
+    c.RG_ou_Inscricao_Cliente,
+    c.Inscricao_Municipal,
+    c.Site_Internet_Cliente,
     c.Tipo_Entidade,
     c.Inativo,
     c.Cliente_Bloqueado,
@@ -119,8 +146,18 @@ def _texto(valor: Any) -> str | None:
 
 
 def _telefone(ddd: Any, fone: Any) -> str | None:
-    partes = [p for p in (_texto(ddd), _texto(fone)) if p]
-    return " ".join(partes) or None
+    """`DDD + numero` normalizado; `None` quando o numero nao tem nenhum digito."""
+    numero = _texto(fone)
+    if numero is None:
+        return None
+    # tira parenteses/pontuacao de borda e espacos repetidos: ") 3421-8083" -> "3421-8083"
+    numero = " ".join(numero.strip(" \t()-.").split())
+    if not any(ch.isdigit() for ch in numero):
+        return None
+    ddd_digitos = "".join(ch for ch in (_texto(ddd) or "") if ch.isdigit())
+    if not ddd_digitos:
+        return numero
+    return f"{ddd_digitos} {numero}"
 
 
 def _booleano_sn(valor: Any) -> bool | None:
@@ -221,6 +258,8 @@ def listar_clientes(
         chave = _texto(linha.get("cgc")) or codigo
         registro = faturamento.get(chave, {"data": None, "valor": None, "produtos": []})
         cnpj = _texto(linha.get("cgc")) or codigo
+        email = _texto(linha.get("email"))
+        email_fatura = _texto(linha.get("email_fatura"))
         clientes.append(
             {
                 "id": codigo,
@@ -229,11 +268,24 @@ def listar_clientes(
                 "razao_social": _texto(linha.get("razao_social")),
                 "cnpj": cnpj,
                 "cnpj_cpf": cnpj,
-                "email": _texto(linha.get("email")),
+                "email": email,
+                # Email_Fatura e uma flag (S/N): so replica o email quando marcada.
+                "email_nf": email if email_fatura and email_fatura.upper() == "S" else None,
                 "telefone": _telefone(linha.get("ddd1"), linha.get("fone1")),
+                "celular": _telefone(linha.get("ddd2"), linha.get("fone2"))
+                or _texto(linha.get("whatsapp")),
+                "contato": _texto(linha.get("contato")),
+                "segmento": _texto(linha.get("ramo")),
                 "endereco": _texto(linha.get("endereco")),
+                "bairro": _texto(linha.get("bairro")),
+                "cep": _texto(linha.get("cep")),
+                "numero": _texto(linha.get("numero")),
+                "complemento": _texto(linha.get("complemento")),
                 "cidade": _texto(linha.get("cidade")),
                 "uf": _texto(linha.get("uf")),
+                "inscricao_estadual": _texto(linha.get("insc_estadual")),
+                "inscricao_municipal": _texto(linha.get("inscricao_municipal")),
+                "site": _texto(linha.get("site")),
                 "insc_estadual": _texto(linha.get("insc_estadual")),
                 "tipo_entidade": _texto(linha.get("tipo_entidade")),
                 "inativo": _booleano_sn(linha.get("inativo")),

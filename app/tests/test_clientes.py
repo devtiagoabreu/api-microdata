@@ -29,9 +29,21 @@ def linha_cliente(**extra):
         "ddd1": "(017",
         "fone1": ") 3421-8083",
         "endereco": "AV FERES CURY,221",
+        "bairro": "CENTRO",
+        "cep": "15500-000",
+        "numero": "221",
+        "complemento": None,
         "cidade": "VOTUPORANGA",
         "uf": "SP",
+        "ddd2": None,
+        "fone2": None,
+        "whatsapp": None,
+        "contato": None,
+        "ramo": None,
+        "email_fatura": None,
         "insc_estadual": None,
+        "inscricao_municipal": None,
+        "site": None,
         "tipo_entidade": "C",
         "inativo": "N",
         "bloqueado": "N",
@@ -165,6 +177,62 @@ def test_por_pagina_zero_devolve_tudo_e_paginacao_corta(monkeypatch):
     assert pagina_2["paginacao"]["total"] == 3
     assert pagina_2["paginacao"]["total_paginas"] == 2
     assert len(pagina_2["itens"]) == 1
+
+
+def test_campos_de_cadastro_sao_mapeados(monkeypatch):
+    fabrica_erp(
+        monkeypatch,
+        [
+            linha_cliente(
+                email="compras@talentu.com.br",
+                email_fatura="S",
+                ddd2="(017",
+                fone2=") 99999-0000",
+                whatsapp="17988887777",
+                contato="JOAO DA SILVA",
+                ramo="MOVEIS",
+                bairro="CENTRO",
+                cep="15500-000",
+                numero="221",
+                complemento="SALA 2",
+                insc_estadual="123456789",
+                inscricao_municipal="98765",
+                site="www.talentu.com.br",
+            )
+        ],
+    )
+
+    item = modulo.listar_clientes(busca=None, pagina=1, por_pagina=0, usuario=None)["itens"][0]
+
+    assert item["email_nf"] == "compras@talentu.com.br"
+    assert item["celular"] == "017 99999-0000"
+    assert item["contato"] == "JOAO DA SILVA"
+    assert item["segmento"] == "MOVEIS"
+    assert item["bairro"] == "CENTRO"
+    assert item["cep"] == "15500-000"
+    assert item["numero"] == "221"
+    assert item["complemento"] == "SALA 2"
+    assert item["inscricao_estadual"] == "123456789"
+    assert item["inscricao_municipal"] == "98765"
+    assert item["site"] == "www.talentu.com.br"
+
+
+def test_celular_cai_no_whatsapp_e_email_nf_respeita_a_flag(monkeypatch):
+    fabrica_erp(
+        monkeypatch,
+        [
+            linha_cliente(
+                email="contato@talentu.com.br",
+                email_fatura="N",
+                whatsapp="17977776666",
+            )
+        ],
+    )
+
+    item = modulo.listar_clientes(busca=None, pagina=1, por_pagina=0, usuario=None)["itens"][0]
+
+    assert item["email_nf"] is None
+    assert item["celular"] == "17977776666"
 
 
 def test_busca_vai_para_o_where_com_parametros(monkeypatch):
