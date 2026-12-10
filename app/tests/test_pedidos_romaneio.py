@@ -5,7 +5,6 @@ O contrato que estes testes protegem:
 - Pedidos com `Romaneio` preenchido e `Nr_Nota` vazio entram na lista;
 - Pedidos já faturados (`Nr_Nota` preenchido) ficam de fora;
 - Pedidos sem romaneio ficam de fora;
-- Metragem total e qtde de rolos somam os itens dos pedidos elegíveis;
 - Percentual ref. ao faturamento do mês de referência;
 - Sem dados, retorna zeros.
 """
@@ -24,24 +23,18 @@ def linha_pedido(**extra):
         "empresa": "13",
         "pedido": "100001",
         "cliente": "00.007.940/0001-02",
+        "razao_social": "CLIENTE TESTE LTDA",
         "romaneio": "ROM-0001",
         "valor_nota": None,
         "nr_nota": None,
+        "data_pedido": None,
+        "data_romaneio": None,
     }
     base.update(extra)
     return base
 
 
-def linha_metrica(empresa, pedido, metros, qtde_rolos):
-    return {
-        "empresa": empresa,
-        "pedido": pedido,
-        "metros": metros,
-        "qtde_rolos": qtde_rolos,
-    }
-
-
-def fabrica_erp(monkeypatch, pedidos, metricas, faturamento_mes):
+def fabrica_erp(monkeypatch, pedidos, faturamento_mes):
     chamadas = []
 
     def fake_query(sql, params=None, read_only=True):
@@ -49,10 +42,22 @@ def fabrica_erp(monkeypatch, pedidos, metricas, faturamento_mes):
         chamadas.append(sql)
         if "faturamento_mes" in sql_limpo:
             return faturamento_mes
-        if "fat_pedido p" in sql_limpo and "fat_itens_pedido" not in sql_limpo:
-            return pedidos
-        if "fat_itens_pedido" in sql_limpo:
-            return metricas
+        if "vw_carpedidosromaneionf" in sql_limpo:
+            # Aplicar filtros similares ao SQL real:
+            # - p.Romaneio is not null and ltrim(rtrim(p.Romaneio)) <> ''
+            # - (p.Nr_Nota is null or ltrim(rtrim(p.Nr_Nota)) = '')
+            pedidos_filtrados = []
+            for p in pedidos:
+                romaneio = p.get("romaneio")
+                nr_nota = p.get("nr_nota")
+                # Filtrar: romaneio deve estar preenchido
+                if not romaneio:
+                    continue
+                # Filtrar: nr_nota deve estar NULL ou vazio (nao faturado)
+                if nr_nota is not None and str(nr_nota).strip() != "":
+                    continue  # nr_nota preenchido -> excluir
+                pedidos_filtrados.append(p)
+            return pedidos_filtrados
         return []
 
     monkeypatch.setattr(modulo.erp, "query", fake_query)
@@ -63,39 +68,39 @@ def test_pedidos_romaneados_nao_faturados_entram_na_lista(monkeypatch):
     hoje = date.today()
     primeiro = hoje.replace(day=1)
     pedidos = [
-        linha_pedido(empresa="13", pedido="100001", romaneio="ROM-0001", valor_nota="1500.00"),
-        linha_pedido(empresa="13", pedido="100002", romaneio="ROM-0002", valor_nota="2500.50"),
-    ]
-    metricas = [
-        linha_metrica("13", "100001", 100.5, 3),
-        linha_metrica("13", "100002", 200.0, 5),
+        linha_pedido(
+            empresa="13", pedido="100001", cliente="00.007.940/0001-02",
+            razao_social="CLIENTE A LTDA", romaneio="ROM-0001", valor_nota="1500.00",
+        ),
+        linha_pedido(
+            empresa="13", pedido="100002", cliente="00.224.268/0001-07",
+            razao_social="CLIENTE B LTDA", romaneio="ROM-0002", valor_nota="2500.50",
+        ),
     ]
     faturamento_mes = [{"faturamento_mes": "20000.00"}]
 
-    fabrica_erp(monkeypatch, pedidos, metricas, faturamento_mes)
+    fabrica_erp(monkeypatch, pedidos, faturamento_mes)
 
     resposta = modulo.pedidos_romaneio_sem_faturamento(data=None, usuario=None)
 
     assert resposta["paginacao"]["total"] == 2
     resumo = resposta["resumo"]
     assert resumo["valor_total_pedidos"] == 4000.50
-    assert resumo["metragem_total"] == 300.5
     assert resumo["qtde_pedidos"] == 2
-    assert resumo["qtde_rolos_romaneados"] == 8
     assert resumo["percentual_faturamento_atual"] == pytest.approx(0.20)  # 4000.50 / 20000
     assert resumo["mes_referencia"] == primeiro.isoformat()
 
 
 def test_pedido_ja_faturado_fica_de_fora(monkeypatch):
     pedidos = [
-        linha_pedido(empresa="13", pedido="100001", romaneio="ROM-0001", nr_nota="008881"),
-    ]
-    metricas = [
-        linha_metrica("13", "100001", 100.0, 2),
+        linha_pedido(
+            empresa="13", pedido="100001", cliente="00.007.940/0001-02",
+            razao_social="CLIENTE A LTDA", romaneio="ROM-0001", nr_nota="008881",
+        ),
     ]
     faturamento_mes = [{"faturamento_mes": "10000.00"}]
 
-    fabrica_erp(monkeypatch, pedidos, metricas, faturamento_mes)
+    fabrica_erp(monkeypatch, pedidos, faturamento_mes)
 
     resposta = modulo.pedidos_romaneio_sem_faturamento(data=None, usuario=None)
 
@@ -107,12 +112,14 @@ def test_pedido_ja_faturado_fica_de_fora(monkeypatch):
 
 def test_pedido_sem_romaneio_fica_de_fora(monkeypatch):
     pedidos = [
-        linha_pedido(empresa="13", pedido="100001", romaneio=None),
+        linha_pedido(
+            empresa="13", pedido="100001", cliente="00.007.940/0001-02",
+            razao_social="CLIENTE A LTDA", romaneio=None,
+        ),
     ]
-    metricas = []
     faturamento_mes = [{"faturamento_mes": "10000.00"}]
 
-    fabrica_erp(monkeypatch, pedidos, metricas, faturamento_mes)
+    fabrica_erp(monkeypatch, pedidos, faturamento_mes)
 
     resposta = modulo.pedidos_romaneio_sem_faturamento(data=None, usuario=None)
 
@@ -122,7 +129,7 @@ def test_pedido_sem_romaneio_fica_de_fora(monkeypatch):
 
 
 def test_sem_dados_retorna_zeros(monkeypatch):
-    fabrica_erp(monkeypatch, [], [], [{"faturamento_mes": None}])
+    fabrica_erp(monkeypatch, [], [{"faturamento_mes": None}])
 
     resposta = modulo.pedidos_romaneio_sem_faturamento(data=None, usuario=None)
 
@@ -137,8 +144,7 @@ def test_sem_dados_retorna_zeros(monkeypatch):
 
 def test_mes_referencia_usa_data_informada(monkeypatch):
     fabrica_erp(
-        monkeypatch,
-        [], [], [{"faturamento_mes": "0.00"}]
+        monkeypatch, [], [{"faturamento_mes": "0.00"}]
     )
 
     resposta = modulo.pedidos_romaneio_sem_faturamento(data="2026-10-15", usuario=None)
@@ -174,10 +180,11 @@ def linha_detalhe(**extra):
         "empresa": "13",
         "pedido": "100001",
         "cliente": "00.007.940/0001-02",
+        "razao_social": "CLIENTE A LTDA",
         "romaneio": "ROM-0001",
         "valor_nota": 1500.00,
-        "metros": 100.5,
-        "qtde_rolos": 3,
+        "data_pedido": "2026-01-15",
+        "data_romaneio": "2026-01-20",
     }
     base.update(extra)
     return base
@@ -185,9 +192,18 @@ def linha_detalhe(**extra):
 
 def test_detalhe_lista_pedidos_com_paginacao(monkeypatch):
     pedidos = [
-        linha_detalhe(pedido="100001", valor_nota="1500.00", metros="100.5", qtde_rolos=3),
-        linha_detalhe(pedido="100002", valor_nota="2500.50", metros="200.0", qtde_rolos=5),
-        linha_detalhe(pedido="100003", valor_nota="3000.00", metros="50.0", qtde_rolos=2),
+        linha_detalhe(
+            empresa="13", pedido="100001", cliente="00.007.940/0001-02",
+            razao_social="CLIENTE A LTDA", romaneio="ROM-0001", valor_nota="1500.00",
+        ),
+        linha_detalhe(
+            empresa="13", pedido="100002", cliente="00.224.268/0001-07",
+            razao_social="CLIENTE B LTDA", romaneio="ROM-0002", valor_nota="2500.50",
+        ),
+        linha_detalhe(
+            empresa="13", pedido="100003", cliente="00.111.111/0001-11",
+            razao_social="CLIENTE C LTDA", romaneio="ROM-0003", valor_nota="3000.00",
+        ),
     ]
 
     fabrica_erp_detalhe(monkeypatch, pedidos, 3)
@@ -206,8 +222,6 @@ def test_detalhe_lista_pedidos_com_paginacao(monkeypatch):
     assert itens[0]["cliente"] == "00.007.940/0001-02"
     assert itens[0]["romaneio"] == "ROM-0001"
     assert itens[0]["valor_nota"] == 1500.0
-    assert itens[0]["metros"] == 100.5
-    assert itens[0]["qtde_rolos"] == 3
     assert itens[1]["pedido"] == "100002"
     assert itens[1]["valor_nota"] == 2500.5
 
@@ -268,10 +282,9 @@ def test_detalhe_campos_estao_presentes(monkeypatch):
             empresa="13",
             pedido="100001",
             cliente="00.007.940/0001-02",
+            razao_social="CLIENTE A LTDA",
             romaneio="ROM-0001",
             valor_nota="5000.00",
-            metros="250.0",
-            qtde_rolos=10,
         )
     ]
 
@@ -283,12 +296,10 @@ def test_detalhe_campos_estao_presentes(monkeypatch):
 
     item = resposta["itens"][0]
     assert set(item.keys()) == {
-        "empresa", "pedido", "cliente", "romaneio",
-        "valor_nota", "metros", "qtde_rolos",
+        "empresa", "pedido", "cliente", "razao_social", "romaneio",
+        "data_pedido", "data_romaneio", "valor_nota",
     }
     assert item["valor_nota"] == 5000.0
-    assert item["metros"] == 250.0
-    assert item["qtde_rolos"] == 10
 
 
 # =====================================================================
