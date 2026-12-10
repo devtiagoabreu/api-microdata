@@ -324,20 +324,19 @@ def fabrica_erp_pecas(monkeypatch, pecas, total):
         sql_limpo = " ".join(sql.split()).lower()
         chamadas.append(sql)
         if "offset" in sql_limpo and "fetch next" in sql_limpo:
-            # params = (empresa, pedido, item, item, offset, por_pagina)
-            item_filtro = params[2] if params and len(params) > 2 else None
-            # Converte Query(None) para None para comparação
+            # params = (romaneio, item, item, offset, por_pagina)
+            item_filtro = params[1] if params and len(params) > 1 else None
             if hasattr(item_filtro, 'default'):
                 item_filtro = item_filtro.default
-            offset = int(params[4]) if params and len(params) > 4 else 0
-            limite = int(params[5]) if params and len(params) > 5 else len(pecas)
+            offset = int(params[3]) if params and len(params) > 3 else 0
+            limite = int(params[4]) if params and len(params) > 4 else len(pecas)
             if item_filtro is not None:
                 filtradas = [p for p in pecas if p["item_pedido"] == item_filtro]
             else:
                 filtradas = pecas
             return filtradas[offset : offset + limite]
         if "count(*)" in sql_limpo:
-            item_filtro = params[2] if params and len(params) > 2 else None
+            item_filtro = params[1] if params and len(params) > 1 else None
             if hasattr(item_filtro, 'default'):
                 item_filtro = item_filtro.default
             if item_filtro is not None:
@@ -359,7 +358,7 @@ def test_pecas_lista_com_paginacao(monkeypatch):
     fabrica_erp_pecas(monkeypatch, pecas, 3)
 
     resposta = modulo.pecas_por_pedido(
-        empresa="13", pedido="100001", pagina=1, por_pagina=2, usuario=None
+        empresa="13", pedido="100001", romaneio="ROM-0001", pagina=1, por_pagina=2, usuario=None
     )
 
     assert resposta["paginacao"]["total"] == 3
@@ -388,7 +387,7 @@ def test_pecas_filtra_por_item(monkeypatch):
     fabrica_erp_pecas(monkeypatch, pecas, 3)
 
     resposta = modulo.pecas_por_pedido(
-        empresa="13", pedido="100001", item=2, pagina=1, por_pagina=50, usuario=None
+        empresa="13", pedido="100001", romaneio="ROM-0001", item=2, pagina=1, por_pagina=50, usuario=None
     )
 
     itens = resposta["itens"]
@@ -401,7 +400,7 @@ def test_pecas_sem_dados_retorna_vazio(monkeypatch):
     fabrica_erp_pecas(monkeypatch, [], 0)
 
     resposta = modulo.pecas_por_pedido(
-        empresa="13", pedido="100001", pagina=1, por_pagina=50, usuario=None
+        empresa="13", pedido="100001", romaneio="ROM-0001", pagina=1, por_pagina=50, usuario=None
     )
 
     assert resposta["paginacao"]["total"] == 0
@@ -410,6 +409,7 @@ def test_pecas_sem_dados_retorna_vazio(monkeypatch):
     filtro = resposta["filtro"]
     assert filtro["empresa"] == "13"
     assert filtro["pedido"] == "100001"
+    assert filtro["romaneio"] == "ROM-0001"
     # item vem como Query(None) quando chamado diretamente sem informar;
     # em produção via FastAPI vem como None.
     item_val = filtro["item"]
@@ -439,7 +439,7 @@ def test_pecas_campos_estao_presentes(monkeypatch):
     fabrica_erp_pecas(monkeypatch, pecas, 1)
 
     resposta = modulo.pecas_por_pedido(
-        empresa="13", pedido="100001", pagina=1, por_pagina=50, usuario=None
+        empresa="13", pedido="100001", romaneio="ROM-0001", pagina=1, por_pagina=50, usuario=None
     )
 
     item = resposta["itens"][0]

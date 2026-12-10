@@ -265,6 +265,7 @@ def pedidos_romaneio_sem_faturamento_detalhe(
 
 
 # Peças do romaneio de um pedido (para o detalhe de cada item do pedido).
+# As peças estão vinculadas ao Romaneio no ERP, não diretamente ao pedido.
 SQL_PECAS_POR_PEDIDO = """
 select
     i.Romaneio as romaneio,
@@ -282,8 +283,7 @@ select
     i.Nro_Item_Pedido as item_pedido,
     i.Situacao as situacao
 from dbo.Car_Itens_Romaneio i
-where i.Empresa_Pedido = ?
-  and i.Pedido = ?
+where i.Romaneio = ?
   and (? is null or i.Nro_Item_Pedido = ?)
 order by i.Nro_Peca
 offset ? rows fetch next ? rows only
@@ -293,8 +293,7 @@ offset ? rows fetch next ? rows only
 SQL_PECAS_POR_PEDIDO_TOTAL = """
 select count(*) as total
 from dbo.Car_Itens_Romaneio i
-where i.Empresa_Pedido = ?
-  and i.Pedido = ?
+where i.Romaneio = ?
   and (? is null or i.Nro_Item_Pedido = ?)
 """
 
@@ -303,6 +302,7 @@ where i.Empresa_Pedido = ?
 def pecas_por_pedido(
     empresa: str = Query(..., description="Empresa do pedido"),
     pedido: str = Query(..., description="Número do pedido"),
+    romaneio: str = Query(..., description="Número do romaneio"),
     item: int | None = Query(None, description="Número do item do pedido (opcional)"),
     pagina: int = Query(1, ge=1, description="Página (começa em 1)"),
     por_pagina: int = Query(50, ge=1, le=500, description="Itens por página"),
@@ -310,19 +310,20 @@ def pecas_por_pedido(
 ) -> dict[str, Any]:
     """Lista paginada das peças do romaneio de um pedido.
 
+    As peças são buscadas pelo número do romaneio no ERP.
     Cada peça traz romaneio, número da peça, produto, cor, desenho, categoria,
     quantidade, peso, valores, largura, metros do rolo e situação.
     """
     total_rows = erp.query(
         SQL_PECAS_POR_PEDIDO_TOTAL,
-        (empresa, pedido, item, item),
+        (romaneio, item, item),
     )
     total = int(_numero(total_rows[0].get("total")) or 0) if total_rows else 0
 
     offset = (pagina - 1) * por_pagina
     linhas = erp.query(
         SQL_PECAS_POR_PEDIDO,
-        (empresa, pedido, item, item, offset, por_pagina),
+        (romaneio, item, item, offset, por_pagina),
     )
 
     pecas = []
@@ -357,6 +358,7 @@ def pecas_por_pedido(
         "filtro": {
             "empresa": empresa,
             "pedido": pedido,
+            "romaneio": romaneio,
             "item": item,
         },
     }
