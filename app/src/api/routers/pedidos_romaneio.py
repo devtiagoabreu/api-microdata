@@ -194,7 +194,7 @@ select
     p.Empresa as empresa,
     p.Pedido as pedido,
     p.Cliente as cliente,
-    p.Romaneio as romaneio,
+    ltrim(rtrim(p.Romaneio)) as romaneio,
     p.Vr_Nota as valor_nota,
     coalesce(m.metros, 0) as metros,
     coalesce(m.qtde_rolos, 0) as qtde_rolos
@@ -266,6 +266,8 @@ def pedidos_romaneio_sem_faturamento_detalhe(
 
 # Peças do romaneio de um pedido (para o detalhe de cada item do pedido).
 # As peças estão vinculadas ao Romaneio no ERP, não diretamente ao pedido.
+# O Romaneio é char no SQL Server e pode vir com espaços à direita,
+# então fazemos trim na comparação.
 SQL_PECAS_POR_PEDIDO = """
 select
     i.Romaneio as romaneio,
@@ -283,7 +285,7 @@ select
     i.Nro_Item_Pedido as item_pedido,
     i.Situacao as situacao
 from dbo.Car_Itens_Romaneio i
-where i.Romaneio = ?
+where ltrim(rtrim(i.Romaneio)) = ltrim(rtrim(?))
   and (? is null or i.Nro_Item_Pedido = ?)
 order by i.Nro_Peca
 offset ? rows fetch next ? rows only
@@ -293,7 +295,7 @@ offset ? rows fetch next ? rows only
 SQL_PECAS_POR_PEDIDO_TOTAL = """
 select count(*) as total
 from dbo.Car_Itens_Romaneio i
-where i.Romaneio = ?
+where ltrim(rtrim(i.Romaneio)) = ltrim(rtrim(?))
   and (? is null or i.Nro_Item_Pedido = ?)
 """
 
