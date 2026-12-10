@@ -289,3 +289,168 @@ def test_detalhe_campos_estao_presentes(monkeypatch):
     assert item["valor_nota"] == 5000.0
     assert item["metros"] == 250.0
     assert item["qtde_rolos"] == 10
+
+
+# =====================================================================
+# Testes do endpoint de peças do romaneio por pedido
+# =====================================================================
+
+
+def linha_peca(**extra):
+    base = {
+        "romaneio": "ROM-0001",
+        "nro_peca": "0000000564",
+        "produto": "000010",
+        "cor": "00002",
+        "desenho": "00000",
+        "categoria": "01",
+        "qtde": 50.0,
+        "peso": 9.5,
+        "vr_unitario": 7.6,
+        "vr_total": 380.0,
+        "largura": "1,40",
+        "mts_rolo": 0.0,
+        "item_pedido": 1,
+        "situacao": "001",
+    }
+    base.update(extra)
+    return base
+
+
+def fabrica_erp_pecas(monkeypatch, pecas, total):
+    chamadas = []
+
+    def fake_query(sql, params=None, read_only=True):
+        sql_limpo = " ".join(sql.split()).lower()
+        chamadas.append(sql)
+        if "offset" in sql_limpo and "fetch next" in sql_limpo:
+            # params = (empresa, pedido, item, item, offset, por_pagina)
+            item_filtro = params[2] if params and len(params) > 2 else None
+            # Converte Query(None) para None para comparação
+            if hasattr(item_filtro, 'default'):
+                item_filtro = item_filtro.default
+            offset = int(params[4]) if params and len(params) > 4 else 0
+            limite = int(params[5]) if params and len(params) > 5 else len(pecas)
+            if item_filtro is not None:
+                filtradas = [p for p in pecas if p["item_pedido"] == item_filtro]
+            else:
+                filtradas = pecas
+            return filtradas[offset : offset + limite]
+        if "count(*)" in sql_limpo:
+            item_filtro = params[2] if params and len(params) > 2 else None
+            if hasattr(item_filtro, 'default'):
+                item_filtro = item_filtro.default
+            if item_filtro is not None:
+                return [{"total": sum(1 for p in pecas if p["item_pedido"] == item_filtro)}]
+            return [{"total": total}]
+        return []
+
+    monkeypatch.setattr(modulo.erp, "query", fake_query)
+    return chamadas
+
+
+def test_pecas_lista_com_paginacao(monkeypatch):
+    pecas = [
+        linha_peca(nro_peca="0000000564", qtde=50.0, vr_total=380.0, item_pedido=1),
+        linha_peca(nro_peca="0000000567", qtde=70.0, vr_total=532.0, item_pedido=1),
+        linha_peca(nro_peca="0000000797", qtde=50.5, vr_total=383.8, item_pedido=2),
+    ]
+
+    fabrica_erp_pecas(monkeypatch, pecas, 3)
+
+    resposta = modulo.pecas_por_pedido(
+        empresa="13", pedido="100001", pagina=1, por_pagina=2, usuario=None
+    )
+
+    assert resposta["paginacao"]["total"] == 3
+    assert resposta["paginacao"]["pagina"] == 1
+    assert resposta["paginacao"]["por_pagina"] == 2
+    assert resposta["paginacao"]["total_paginas"] == 2
+    itens = resposta["itens"]
+    assert len(itens) == 2
+    assert itens[0]["romaneio"] == "ROM-0001"
+    assert itens[0]["nro_peca"] == "0000000564"
+    assert itens[0]["produto"] == "000010"
+    assert itens[0]["qtde"] == 50.0
+    assert itens[0]["vr_total"] == 380.0
+    assert itens[0]["item_pedido"] == 1
+    assert itens[1]["nro_peca"] == "0000000567"
+    assert itens[1]["qtde"] == 70.0
+
+
+def test_pecas_filtra_por_item(monkeypatch):
+    pecas = [
+        linha_peca(nro_peca="0000000564", item_pedido=1),
+        linha_peca(nro_peca="0000000797", item_pedido=2),
+        linha_peca(nro_peca="0000000800", item_pedido=2),
+    ]
+
+    fabrica_erp_pecas(monkeypatch, pecas, 3)
+
+    resposta = modulo.pecas_por_pedido(
+        empresa="13", pedido="100001", item=2, pagina=1, por_pagina=50, usuario=None
+    )
+
+    itens = resposta["itens"]
+    assert len(itens) == 2
+    for item in itens:
+        assert item["item_pedido"] == 2
+
+
+def test_pecas_sem_dados_retorna_vazio(monkeypatch):
+    fabrica_erp_pecas(monkeypatch, [], 0)
+
+    resposta = modulo.pecas_por_pedido(
+        empresa="13", pedido="100001", pagina=1, por_pagina=50, usuario=None
+    )
+
+    assert resposta["paginacao"]["total"] == 0
+    assert resposta["paginacao"]["total_paginas"] == 0
+    assert resposta["itens"] == []
+    filtro = resposta["filtro"]
+    assert filtro["empresa"] == "13"
+    assert filtro["pedido"] == "100001"
+    # item vem como Query(None) quando chamado diretamente sem informar;
+    # em produção via FastAPI vem como None.
+    item_val = filtro["item"]
+    if hasattr(item_val, "default"):
+        item_val = item_val.default
+    assert item_val is None
+
+
+def test_pecas_campos_estao_presentes(monkeypatch):
+    pecas = [
+        linha_peca(
+            nro_peca="0000000564",
+            produto="000010",
+            cor="00002",
+            desenho="00000",
+            categoria="01",
+            qtde=50.0,
+            peso=9.5,
+            vr_unitario=7.6,
+            vr_total=380.0,
+            largura="1,40",
+            mts_rolo=0.0,
+            situacao="001",
+        )
+    ]
+
+    fabrica_erp_pecas(monkeypatch, pecas, 1)
+
+    resposta = modulo.pecas_por_pedido(
+        empresa="13", pedido="100001", pagina=1, por_pagina=50, usuario=None
+    )
+
+    item = resposta["itens"][0]
+    assert set(item.keys()) == {
+        "romaneio", "nro_peca", "produto", "cor", "desenho", "categoria",
+        "qtde", "peso", "vr_unitario", "vr_total", "largura",
+        "mts_rolo", "item_pedido", "situacao",
+    }
+    assert item["produto"] == "000010"
+    assert item["cor"] == "00002"
+    assert item["qtde"] == 50.0
+    assert item["peso"] == 9.5
+    assert item["largura"] == "1,40"
+    assert item["situacao"] == "001"

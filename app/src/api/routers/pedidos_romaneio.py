@@ -262,3 +262,101 @@ def pedidos_romaneio_sem_faturamento_detalhe(
         },
         "itens": itens,
     }
+
+
+# Peças do romaneio de um pedido (para o detalhe de cada item do pedido).
+SQL_PECAS_POR_PEDIDO = """
+select
+    i.Romaneio as romaneio,
+    i.Nro_Peca as nro_peca,
+    i.Produto as produto,
+    i.Cor as cor,
+    i.Desenho as desenho,
+    i.Categoria as categoria,
+    i.Qtde as qtde,
+    i.Peso as peso,
+    i.Vr_Unitario as vr_unitario,
+    i.Vr_Total as vr_total,
+    i.Largura as largura,
+    i.Mts_Rolo as mts_rolo,
+    i.Nro_Item_Pedido as item_pedido,
+    i.Situacao as situacao
+from dbo.Car_Itens_Romaneio i
+where i.Empresa_Pedido = ?
+  and i.Pedido = ?
+  and (? is null or i.Nro_Item_Pedido = ?)
+order by i.Nro_Peca
+offset ? rows fetch next ? rows only
+"""
+
+
+SQL_PECAS_POR_PEDIDO_TOTAL = """
+select count(*) as total
+from dbo.Car_Itens_Romaneio i
+where i.Empresa_Pedido = ?
+  and i.Pedido = ?
+  and (? is null or i.Nro_Item_Pedido = ?)
+"""
+
+
+@router.get("/crm/pedidos-romaneio-sem-faturamento/detalhe/pecas")
+def pecas_por_pedido(
+    empresa: str = Query(..., description="Empresa do pedido"),
+    pedido: str = Query(..., description="Número do pedido"),
+    item: int | None = Query(None, description="Número do item do pedido (opcional)"),
+    pagina: int = Query(1, ge=1, description="Página (começa em 1)"),
+    por_pagina: int = Query(50, ge=1, le=500, description="Itens por página"),
+    usuario: _faturamento = None,
+) -> dict[str, Any]:
+    """Lista paginada das peças do romaneio de um pedido.
+
+    Cada peça traz romaneio, número da peça, produto, cor, desenho, categoria,
+    quantidade, peso, valores, largura, metros do rolo e situação.
+    """
+    total_rows = erp.query(
+        SQL_PECAS_POR_PEDIDO_TOTAL,
+        (empresa, pedido, item, item),
+    )
+    total = int(_numero(total_rows[0].get("total")) or 0) if total_rows else 0
+
+    offset = (pagina - 1) * por_pagina
+    linhas = erp.query(
+        SQL_PECAS_POR_PEDIDO,
+        (empresa, pedido, item, item, offset, por_pagina),
+    )
+
+    pecas = []
+    for linha in linhas:
+        pecas.append({
+            "romaneio": _texto(linha.get("romaneio")),
+            "nro_peca": _texto(linha.get("nro_peca")),
+            "produto": _texto(linha.get("produto")),
+            "cor": _texto(linha.get("cor")),
+            "desenho": _texto(linha.get("desenho")),
+            "categoria": _texto(linha.get("categoria")),
+            "qtde": round(_numero(linha.get("qtde")) or 0.0, 2),
+            "peso": round(_numero(linha.get("peso")) or 0.0, 2),
+            "vr_unitario": round(_numero(linha.get("vr_unitario")) or 0.0, 2),
+            "vr_total": round(_numero(linha.get("vr_total")) or 0.0, 2),
+            "largura": _texto(linha.get("largura")),
+            "mts_rolo": round(_numero(linha.get("mts_rolo")) or 0.0, 2),
+            "item_pedido": int(_numero(linha.get("item_pedido")) or 0),
+            "situacao": _texto(linha.get("situacao")),
+        })
+
+    total_paginas = (total + por_pagina - 1) // por_pagina if por_pagina else 0
+
+    return {
+        "paginacao": {
+            "total": total,
+            "pagina": pagina,
+            "por_pagina": por_pagina,
+            "total_paginas": total_paginas,
+        },
+        "itens": pecas,
+        "filtro": {
+            "empresa": empresa,
+            "pedido": pedido,
+            "item": item,
+        },
+    }
