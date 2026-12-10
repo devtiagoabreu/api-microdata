@@ -268,6 +268,8 @@ def pedidos_romaneio_sem_faturamento_detalhe(
 # As peças estão vinculadas ao Romaneio no ERP, não diretamente ao pedido.
 # O Romaneio é char no SQL Server e pode vir com espaços à direita,
 # então fazemos trim na comparação.
+# O Pedido nas peças pode ter zeros à esquerda (ex: 00001305), diferente do
+# Fat_Pedido (ex: 001282). Comparamos como inteiro para ignorar zeros à esquerda.
 SQL_PECAS_POR_PEDIDO = """
 select
     i.Romaneio as romaneio,
@@ -286,6 +288,7 @@ select
     i.Situacao as situacao
 from dbo.Car_Itens_Romaneio i
 where ltrim(rtrim(i.Romaneio)) = ltrim(rtrim(?))
+  and CAST(i.Pedido AS INT) = CAST(? AS INT)
   and (? is null or i.Nro_Item_Pedido = ?)
 order by i.Nro_Peca
 offset ? rows fetch next ? rows only
@@ -296,6 +299,7 @@ SQL_PECAS_POR_PEDIDO_TOTAL = """
 select count(*) as total
 from dbo.Car_Itens_Romaneio i
 where ltrim(rtrim(i.Romaneio)) = ltrim(rtrim(?))
+  and CAST(i.Pedido AS INT) = CAST(? AS INT)
   and (? is null or i.Nro_Item_Pedido = ?)
 """
 
