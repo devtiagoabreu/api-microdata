@@ -204,6 +204,7 @@ select
     p.Cliente as cliente,
     ltrim(rtrim(p.Romaneio)) as romaneio,
     p.Vr_Nota as valor_nota,
+    p.Data_Emissao as data_pedido,
     coalesce(m.metros, 0) as metros,
     coalesce(m.qtde_rolos, 0) as qtde_rolos
 from dbo.Fat_Pedido p
@@ -265,6 +266,7 @@ def pedidos_romaneio_sem_faturamento_detalhe(
             "pedido": _texto(linha.get("pedido")),
             "cliente": _texto(linha.get("cliente")),
             "romaneio": _texto(linha.get("romaneio")),
+            "data_pedido": _texto(linha.get("data_pedido")),
             "valor_nota": round(_numero(linha.get("valor_nota")) or 0.0, 2),
             "metros": round(_numero(linha.get("metros")) or 0.0, 2),
             "qtde_rolos": int(_numero(linha.get("qtde_rolos")) or 0),
