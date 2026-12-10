@@ -23,6 +23,8 @@ router = APIRouter(tags=["crm"])
 _faturamento = Annotated[Usuario | None, Depends(exigir_escopo(ESCOPO_FATURAMENTO))]
 
 # Pedidos com romaneio mas sem nota fiscal de saída (não faturados).
+# Filtra pedidos cujo romaneio NÃO foi faturado por outro pedido
+# (existe outro registro em Fat_Pedido com mesmo Romaneio e Nr_Nota preenchido).
 SQL_PEDIDOS_ROMANEADOS_NAO_FATURADOS = """
 select
     p.Empresa as empresa,
@@ -34,6 +36,12 @@ from dbo.Fat_Pedido p
 where p.Romaneio is not null
   and ltrim(rtrim(p.Romaneio)) <> ''
   and (p.Nr_Nota is null or ltrim(rtrim(p.Nr_Nota)) = '')
+  and not exists (
+      select 1 from dbo.Fat_Pedido p2
+      where p2.Romaneio = p.Romaneio
+        and p2.Nr_Nota is not null
+        and ltrim(rtrim(p2.Nr_Nota)) <> ''
+  )
 order by p.Pedido
 """
 
@@ -209,10 +217,15 @@ left join (
 where p.Romaneio is not null
   and ltrim(rtrim(p.Romaneio)) <> ''
   and (p.Nr_Nota is null or ltrim(rtrim(p.Nr_Nota)) = '')
+  and not exists (
+      select 1 from dbo.Fat_Pedido p2
+      where p2.Romaneio = p.Romaneio
+        and p2.Nr_Nota is not null
+        and ltrim(rtrim(p2.Nr_Nota)) <> ''
+  )
 order by p.Pedido
 offset ? rows fetch next ? rows only
 """
-
 
 SQL_PEDIDOS_DETALHE_TOTAL = """
 select count(*) as total
@@ -220,6 +233,12 @@ from dbo.Fat_Pedido p
 where p.Romaneio is not null
   and ltrim(rtrim(p.Romaneio)) <> ''
   and (p.Nr_Nota is null or ltrim(rtrim(p.Nr_Nota)) = '')
+  and not exists (
+      select 1 from dbo.Fat_Pedido p2
+      where p2.Romaneio = p.Romaneio
+        and p2.Nr_Nota is not null
+        and ltrim(rtrim(p2.Nr_Nota)) <> ''
+  )
 """
 
 
