@@ -1,10 +1,22 @@
 """Pedidos separados (romaneados) aguardando faturamento.
 
-Consulta o ERP (SQL Server) para encontrar pedidos que ja possuem romaneio
-(`Fat_Pedido.Romaneio` preenchido) mas ainda nao foram faturados
-(`Fat_Pedido.Nr_Nota` vazio).
+Consulta o ERP (SQL Server, somente leitura) nas tabelas base de expedicao e
+faturamento — sem depender da view VW_CarPedidosRomaneioNF (que tem subqueries
+escalares e colunas diferentes das esperadas).
 
-Somente leitura via `erp.query()` — escopo `faturamento:leitura`.
+Regras de negocio:
+- Romaneio com cabecalho separado: Car_Romaneio.Status = 'S';
+- Itens de venda/faturamento: Car_Itens_Romaneio.Tipo in ('V', 'F');
+- Romaneio vinculado a um pedido de carteira: Car_Itens_Romaneio.Pedido preenchido
+  (exclui transferencias internas sem pedido);
+- Ainda nao faturado: a NF do romaneio e localizada em Fat_Pedido pelo par
+  (Empresa_NF, Pedido_NF) do Car_Romaneio; entra quando Nr_Nota esta vazio/NULL
+  (Car_Romaneio.Nota_Fiscal e Fat_Pedido.Romaneio nao sao confiaveis);
+- Agrupamento em (empresa do pedido, pedido, romaneio): uma linha por par
+  pedido+romaneio no detalhe, e qtde_pedidos conta pares (empresa, pedido) distintos
+  no resumo (um mesmo pedido pode ter mais de um romaneio).
+
+Somente leitura via erp.query() — escopo faturamento:leitura.
 """
 
 from __future__ import annotations
@@ -12,7 +24,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Query
 
 from src.api.auth.escopos import ESCOPO_FATURAMENTO, exigir_escopo
 from src.api.auth.usuarios import Usuario
@@ -22,49 +34,81 @@ router = APIRouter(tags=["crm"])
 
 _faturamento = Annotated[Usuario | None, Depends(exigir_escopo(ESCOPO_FATURAMENTO))]
 
-# Pedidos com romaneio mas sem nota fiscal de saída (não faturados).
-# Filtra pedidos cujo romaneio NÃO foi faturado por outro pedido
-# (existe outro registro em Fat_Pedido com mesmo Romaneio e Nr_Nota preenchido).
-SQL_PEDIDOS_ROMANEADOS_NAO_FATURADOS = """
-select
-    p.Empresa as empresa,
-    p.Pedido as pedido,
-    p.Cliente as cliente,
-    p.Romaneio as romaneio,
-    p.Vr_Nota as valor_nota
-from dbo.Fat_Pedido p
-where p.Romaneio is not null
-  and ltrim(rtrim(p.Romaneio)) <> ''
-  and (p.Nr_Nota is null or ltrim(rtrim(p.Nr_Nota)) = '')
-  and not exists (
-      select 1 from dbo.Fat_Pedido p2
-      where p2.Romaneio = p.Romaneio
-        and p2.Nr_Nota is not null
-        and ltrim(rtrim(p2.Nr_Nota)) <> ''
-  )
-order by p.Pedido
+# Juncoes e filtros comuns ao resumo e ao detalhe. Fat_Pedido e Car_Pedido tem PK
+# (Empresa, Pedido) e Clientes_Principal tem PK (Codigo_Cliente), entao esses LEFT
+# JOINs nunca multiplicam as pecas de Car_Itens_Romaneio.
+_BASE_FROM_WHERE = """
+from dbo.Car_Romaneio cr
+inner join dbo.Car_Itens_Romaneio cir
+    on cir.Empresa = cr.Empresa
+   and cir.Romaneio = cr.Romaneio
+   and cir.Tipo in ('V', 'F')
+left join dbo.Fat_Pedido fp
+    on fp.Empresa = cr.Empresa_NF
+   and fp.Pedido = cr.Pedido_NF
+left join dbo.Car_Pedido cp
+    on cp.Empresa = cir.Empresa_Pedido
+   and cp.Pedido = cir.Pedido
+left join dbo.CLIENTES_PRINCIPAL b
+    on b.CODIGO_CLIENTE = cr.Cliente
+where cr.Status = 'S'
+  and cr.Romaneio is not null
+  and ltrim(rtrim(cr.Romaneio)) <> ''
+  and cir.Pedido is not null
+  and ltrim(rtrim(cir.Pedido)) <> ''
+  and (fp.Nr_Nota is null or ltrim(rtrim(fp.Nr_Nota)) = '')
 """
 
-# Metragem e rolos dos pedidos (agrupado por empresa+pedido).
-SQL_METRAGEM_POR_PEDIDO = """
+_GROUP_BY = "group by ltrim(rtrim(cir.Empresa_Pedido)), ltrim(rtrim(cir.Pedido)), ltrim(rtrim(cr.Romaneio))"
+
+_SELECT_COLS = """
 select
-    i.Empresa as empresa,
-    i.Pedido as pedido,
-    sum(coalesce(i.Metros, 0)) as metros,
-    count(distinct i.Item) as qtde_rolos
-from dbo.Fat_Itens_Pedido i
-group by i.Empresa, i.Pedido
+    ltrim(rtrim(cir.Empresa_Pedido)) as empresa,
+    ltrim(rtrim(cir.Pedido)) as pedido,
+    max(ltrim(rtrim(b.RAZAO_NOME_CLIENTE))) as razao_social,
+    max(ltrim(rtrim(cr.Cliente))) as cliente,
+    ltrim(rtrim(cr.Romaneio)) as romaneio,
+    min(cp.DATA_PEDIDO) as data_pedido,
+    max(cr.Data_Rom) as data_romaneio,
+    count(*) as qtde_rolos,
+    sum(coalesce(cir.Qtde, 0)) as metragem,
+    sum(coalesce(cir.Vr_Total, 0)) as valor_nota
 """
 
-# Faturamento do mês (notas emitidas) para cálculo do percentual.
+# Uma linha por (empresa, pedido, romaneio) — usada no resumo (sem paginacao).
+SQL_PEDIDOS_ROMANEADOS_NAO_FATURADOS = (
+    f"{_SELECT_COLS}{_BASE_FROM_WHERE}{_GROUP_BY}"
+)
+
+# Faturamento do mes (notas de saida emitidas) para calculo do percentual.
 SQL_FATURAMENTO_MES = """
 select sum(coalesce(p.Vr_Nota, 0)) as faturamento_mes
 from dbo.Fat_Pedido p
 where p.Nr_Nota is not null
   and ltrim(rtrim(p.Nr_Nota)) <> ''
   and p.Flag_Emitido = '1'
+  and p.Ent_Sai = 'S'
   and p.Data_Emissao >= ?
   and p.Data_Emissao < ?
+"""
+
+# Detalhe paginado dos pedidos separados nao faturados (para a tela de detalhe).
+SQL_PEDIDOS_DETALHE = (
+    f"{_SELECT_COLS}{_BASE_FROM_WHERE}{_GROUP_BY}\n"
+    "order by max(cr.Data_Rom) desc, ltrim(rtrim(cir.Empresa_Pedido)), "
+    "ltrim(rtrim(cir.Pedido)), ltrim(rtrim(cr.Romaneio))\n"
+    "offset ? rows fetch next ? rows only\n"
+)
+
+SQL_PEDIDOS_DETALHE_TOTAL = f"""
+select count(*) as total
+from (
+    select ltrim(rtrim(cir.Empresa_Pedido)) as empresa,
+           ltrim(rtrim(cir.Pedido)) as pedido,
+           ltrim(rtrim(cr.Romaneio)) as romaneio
+    {_BASE_FROM_WHERE}
+    {_GROUP_BY}
+) t
 """
 
 
@@ -84,6 +128,17 @@ def _numero(valor: Any) -> float | None:
         return float(valor)
     except (TypeError, ValueError):
         return None
+
+
+def _data_iso(valor: Any) -> str | None:
+    if valor is None:
+        return None
+    if isinstance(valor, datetime):
+        return valor.date().isoformat()
+    if isinstance(valor, date):
+        return valor.isoformat()
+    texto = str(valor).strip()
+    return texto[:10] if texto else None
 
 
 def _mes_referencia(data_str: str | None) -> tuple[date, date]:
@@ -106,152 +161,82 @@ def _mes_referencia(data_str: str | None) -> tuple[date, date]:
 @router.get("/crm/pedidos-romaneio-sem-faturamento")
 def pedidos_romaneio_sem_faturamento(
     data: str | None = Query(
-        None, description="Data de referência (YYYY-MM-DD) para o mês do faturamento atual"
+        None, description="Data de referencia (YYYY-MM-DD) para o mes do faturamento atual"
     ),
     usuario: _faturamento = None,
 ) -> dict[str, Any]:
-    """Pedidos separados (romaneados) que ainda não foram faturados.
+    """Resumo dos pedidos separados (romaneados) que ainda nao foram faturados.
 
-    Retorna um único objeto com totais agregados (sem paginação):
-    - valor_total_pedidos: soma do valor dos pedidos romaneados não faturados
-    - metragem_total: soma dos metros dos itens desses pedidos
-    - qtde_pedidos: quantidade de pedidos distintos
-    - qtde_rolos_romaneados: quantidade total de itens/rolos romaneados
-    - percentual_faturamento_atual: percentual do valor total ref. ao faturamento do mês
+    Retorna um unico objeto com totais agregados:
+    - valor_total_pedidos: soma de Vr_Total das pecas romaneadas nao faturadas
+    - metragem_total: soma de Qtde (metros) das pecas romaneadas nao faturadas
+    - qtde_pedidos: quantidade de pedidos distintos (empresa + pedido)
+    - qtde_rolos_romaneados: quantidade total de pecas/rolos romaneados
+    - percentual_faturamento_atual: fracao do valor total ref. ao faturamento do mes
     """
     primeiro, seguinte = _mes_referencia(data)
 
-    # 1) Pedidos com romaneio mas não faturados.
-    pedidos = erp.query(SQL_PEDIDOS_ROMANEADOS_NAO_FATURADOS)
+    linhas = erp.query(SQL_PEDIDOS_ROMANEADOS_NAO_FATURADOS)
 
-    chaves_pedidos = set()
-    pedidos_validos = []
-    for linha in pedidos:
-        emp = _texto(linha.get("empresa"))
-        ped = _texto(linha.get("pedido"))
-        nr_nota = _texto(linha.get("nr_nota"))
-        romaneio = _texto(linha.get("romaneio"))
-        if not emp or not ped or not romaneio:
+    valor_total = 0.0
+    metragem_total = 0.0
+    pedidos_distintos: set[tuple[str, str]] = set()
+    qtde_rolos = 0
+
+    for linha in linhas:
+        emp = _texto(linha.get("empresa")) or ""
+        ped = _texto(linha.get("pedido")) or ""
+        if not emp or not ped:
             continue
-        if nr_nota:  # já faturado
-            continue
-        pedidos_validos.append(linha)
-        chaves_pedidos.add((emp, ped))
+        pedidos_distintos.add((emp, ped))
+        valor_total += _numero(linha.get("valor_nota")) or 0.0
+        metragem_total += _numero(linha.get("metragem")) or 0.0
+        qtde_rolos += int(_numero(linha.get("qtde_rolos")) or 0)
 
-    # 2) Metragem e rolos por pedido (todos, depois filtra em memória).
-    metricas = erp.query(SQL_METRAGEM_POR_PEDIDO)
-    metrica_por_chave: dict[tuple[str, str], dict[str, Any]] = {}
-    for linha in metricas:
-        emp = _texto(linha.get("empresa"))
-        ped = _texto(linha.get("pedido"))
-        if emp and ped:
-            metrica_por_chave[(emp, ped)] = {
-                "metros": _numero(linha.get("metros")) or 0.0,
-                "qtde_rolos": int(linha.get("qtde_rolos") or 0),
-            }
+    qtde_pedidos = len(pedidos_distintos)
 
-    # 3) Faturamento do mês de referência.
     faturamento_mes_rows = erp.query(
         SQL_FATURAMENTO_MES, (primeiro.isoformat(), seguinte.isoformat())
     )
-    faturamento_mes_val = None
-    if faturamento_mes_rows:
-        faturamento_mes_val = _numero(faturamento_mes_rows[0].get("faturamento_mes"))
+    faturamento_mes_val = (
+        _numero(faturamento_mes_rows[0].get("faturamento_mes")) if faturamento_mes_rows else None
+    )
     faturamento_mes = faturamento_mes_val if faturamento_mes_val is not None else 0.0
 
-    # 4) Agrega totais dos pedidos romaneados não faturados.
-    valor_total = 0.0
-    metragem_total = 0.0
-    qtde_pedidos = 0
-    qtde_rolos = 0
-
-    for linha in pedidos_validos:
-        emp = _texto(linha.get("empresa"))
-        ped = _texto(linha.get("pedido"))
-        if not emp or not ped:
-            continue
-        qtde_pedidos += 1
-        valor_total += _numero(linha.get("valor_nota")) or 0.0
-        met = metrica_por_chave.get((emp, ped))
-        if met:
-            metragem_total += met["metros"]
-            qtde_rolos += met["qtde_rolos"]
-
-    # Percentual como fração (0.029): o formatarKpi do frontend (formato "pct")
-    # multiplica por 100 para exibição, resultando em 2,90%.
+    # Percentual como fracao (0.029): o formatarKpi do frontend (formato "pct")
+    # multiplica por 100 para exibicao, resultando em 2,90%.
     percentual = (valor_total / faturamento_mes) if faturamento_mes else 0.0
 
     return {
-        "paginacao": {"total": qtde_pedidos, "pagina": 1, "por_pagina": qtde_pedidos or 1, "total_paginas": 1},
+        "paginacao": {
+            "total": qtde_pedidos,
+            "pagina": 1,
+            "por_pagina": qtde_pedidos or 1,
+            "total_paginas": 1,
+        },
         "itens": [],
         "resumo": {
             "valor_total_pedidos": round(valor_total, 2),
             "metragem_total": round(metragem_total, 2),
             "qtde_pedidos": qtde_pedidos,
             "qtde_rolos_romaneados": qtde_rolos,
-            "percentual_faturamento_atual": round(percentual, 2),
+            "percentual_faturamento_atual": round(percentual, 6),
             "faturamento_mes_referencia": round(faturamento_mes, 2),
             "mes_referencia": primeiro.isoformat(),
         },
     }
 
 
-# Detalhe paginado dos pedidos romeados não faturados (para a tela de detalhe do card).
-SQL_PEDIDOS_DETALHE = """
-select
-    p.Empresa as empresa,
-    p.Pedido as pedido,
-    p.Cliente as cliente,
-    ltrim(rtrim(p.Romaneio)) as romaneio,
-    p.Vr_Nota as valor_nota,
-    p.Data_Emissao as data_pedido,
-    coalesce(m.metros, 0) as metros,
-    coalesce(m.qtde_rolos, 0) as qtde_rolos
-from dbo.Fat_Pedido p
-left join (
-    select i.Empresa as empresa, i.Pedido as pedido,
-           sum(coalesce(i.Metros, 0)) as metros,
-           count(distinct i.Item) as qtde_rolos
-    from dbo.Fat_Itens_Pedido i
-    group by i.Empresa, i.Pedido
-) m on m.empresa = p.Empresa and m.pedido = p.Pedido
-where p.Romaneio is not null
-  and ltrim(rtrim(p.Romaneio)) <> ''
-  and (p.Nr_Nota is null or ltrim(rtrim(p.Nr_Nota)) = '')
-  and not exists (
-      select 1 from dbo.Fat_Pedido p2
-      where p2.Romaneio = p.Romaneio
-        and p2.Nr_Nota is not null
-        and ltrim(rtrim(p2.Nr_Nota)) <> ''
-  )
-order by p.Pedido
-offset ? rows fetch next ? rows only
-"""
-
-SQL_PEDIDOS_DETALHE_TOTAL = """
-select count(*) as total
-from dbo.Fat_Pedido p
-where p.Romaneio is not null
-  and ltrim(rtrim(p.Romaneio)) <> ''
-  and (p.Nr_Nota is null or ltrim(rtrim(p.Nr_Nota)) = '')
-  and not exists (
-      select 1 from dbo.Fat_Pedido p2
-      where p2.Romaneio = p.Romaneio
-        and p2.Nr_Nota is not null
-        and ltrim(rtrim(p2.Nr_Nota)) <> ''
-  )
-"""
-
-
 @router.get("/crm/pedidos-romaneio-sem-faturamento/detalhe")
 def pedidos_romaneio_sem_faturamento_detalhe(
-    pagina: int = Query(1, ge=1, description="Página (começa em 1)"),
-    por_pagina: int = Query(50, ge=1, le=500, description="Itens por página"),
+    pagina: int = Query(1, ge=1, description="Pagina (comeca em 1)"),
+    por_pagina: int = Query(50, ge=1, le=500, description="Itens por pagina"),
     usuario: _faturamento = None,
 ) -> dict[str, Any]:
-    """Lista paginada dos pedidos separados (romaneados) que ainda não foram faturados.
+    """Lista paginada dos pedidos separados (romaneados) que ainda nao foram faturados.
 
-    Cada item traz empresa, pedido, cliente, romaneio, valor, metragem e qtde de rolos.
+    Cada item traz empresa, pedido, cliente (CNPJ/CPF), razao_social, romaneio,
+    data_pedido, data_romaneio, valor_nota, metros e qtde_rolos.
     """
     total_rows = erp.query(SQL_PEDIDOS_DETALHE_TOTAL)
     total = int(_numero(total_rows[0].get("total")) or 0) if total_rows else 0
@@ -265,10 +250,12 @@ def pedidos_romaneio_sem_faturamento_detalhe(
             "empresa": _texto(linha.get("empresa")),
             "pedido": _texto(linha.get("pedido")),
             "cliente": _texto(linha.get("cliente")),
+            "razao_social": _texto(linha.get("razao_social")),
             "romaneio": _texto(linha.get("romaneio")),
-            "data_pedido": _texto(linha.get("data_pedido")),
+            "data_pedido": _data_iso(linha.get("data_pedido")),
+            "data_romaneio": _data_iso(linha.get("data_romaneio")),
             "valor_nota": round(_numero(linha.get("valor_nota")) or 0.0, 2),
-            "metros": round(_numero(linha.get("metros")) or 0.0, 2),
+            "metros": round(_numero(linha.get("metragem")) or 0.0, 2),
             "qtde_rolos": int(_numero(linha.get("qtde_rolos")) or 0),
         })
 
@@ -285,12 +272,9 @@ def pedidos_romaneio_sem_faturamento_detalhe(
     }
 
 
-# Peças do romaneio (para o detalhe do card no BI).
-# As peças estão vinculadas ao Romaneio no ERP, não diretamente ao pedido.
-# Vários pedidos podem compartilhar o mesmo romaneio, então filtramos apenas
-# pelo romaneio para mostrar TODAS as peças dele.
-# O Romaneio é char no SQL Server e pode vir com espaços à direita,
-# então fazemos trim na comparação.
+# Pecas do romaneio (para o modal de detalhe do card no BI).
+# As pecas estao vinculadas ao Romaneio no ERP (Car_Itens_Romaneio.Romaneio),
+# entao buscamos todas as pecas do romaneio (Tipo V/F, como no resumo/detalhe).
 SQL_PECAS_POR_PEDIDO = """
 select
     i.Romaneio as romaneio,
@@ -308,17 +292,18 @@ select
     i.Nro_Item_Pedido as item_pedido,
     i.Situacao as situacao
 from dbo.Car_Itens_Romaneio i
-where ltrim(rtrim(i.Romaneio)) = ltrim(rtrim(?))
+where i.Romaneio = ?
+  and i.Tipo in ('V', 'F')
   and (? is null or i.Nro_Item_Pedido = ?)
 order by i.Nro_Peca
 offset ? rows fetch next ? rows only
 """
 
-
 SQL_PECAS_POR_PEDIDO_TOTAL = """
 select count(*) as total
 from dbo.Car_Itens_Romaneio i
-where ltrim(rtrim(i.Romaneio)) = ltrim(rtrim(?))
+where i.Romaneio = ?
+  and i.Tipo in ('V', 'F')
   and (? is null or i.Nro_Item_Pedido = ?)
 """
 
@@ -326,18 +311,18 @@ where ltrim(rtrim(i.Romaneio)) = ltrim(rtrim(?))
 @router.get("/crm/pedidos-romaneio-sem-faturamento/detalhe/pecas")
 def pecas_por_pedido(
     empresa: str = Query(..., description="Empresa do pedido"),
-    pedido: str = Query(..., description="Número do pedido"),
-    romaneio: str = Query(..., description="Número do romaneio"),
-    item: int | None = Query(None, description="Número do item do pedido (opcional)"),
-    pagina: int = Query(1, ge=1, description="Página (começa em 1)"),
-    por_pagina: int = Query(50, ge=1, le=500, description="Itens por página"),
+    pedido: str = Query(..., description="Numero do pedido"),
+    romaneio: str = Query(..., description="Numero do romaneio"),
+    item: int | None = Query(None, description="Numero do item do pedido (opcional)"),
+    pagina: int = Query(1, ge=1, description="Pagina (comeca em 1)"),
+    por_pagina: int = Query(50, ge=1, le=500, description="Itens por pagina"),
     usuario: _faturamento = None,
 ) -> dict[str, Any]:
-    """Lista paginada das peças do romaneio de um pedido.
+    """Lista paginada das pecas do romaneio de um pedido.
 
-    As peças são buscadas pelo número do romaneio no ERP.
-    Cada peça traz romaneio, número da peça, produto, cor, desenho, categoria,
-    quantidade, peso, valores, largura, metros do rolo e situação.
+    As pecas sao buscadas pelo numero do romaneio no ERP.
+    Cada peca traz romaneio, numero da peca, produto, cor, desenho, categoria,
+    quantidade, peso, valores, largura, metros do rolo e situacao.
     """
     total_rows = erp.query(
         SQL_PECAS_POR_PEDIDO_TOTAL,
